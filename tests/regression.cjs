@@ -251,6 +251,12 @@ test('search filtering checks forum identity instead of title keywords', () => {
     vm.runInContext(source.slice(start, source.indexOf('    function enhanceSearchResults()', start)), context);
     for (const [href, expected] of [
         ['forum-103-1.html', true], ['forum.php?mod=forumdisplay&fid=103', true],
+        ['forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=481', true],
+        ['forum.php?typeid=481&fid=103&mod=forumdisplay', true],
+        ['forum.php?mod=forumdisplay&fid=103&typeid=480', true],
+        ['forum.php?mod=forumdisplay&fid=166&typeid=481', false],
+        ['forum.php?mod=forumdisplay&typeid=481', false],
+        ['forum-481-1.html', false],
         ['forum-166-1.html', false], ['forum-143-1.html', false],
         ['forum-37-1.html', true], ['forum.php?mod=forumdisplay&fid=37', true], ['forum-370-1.html', false], ['forum-1030-1.html', false],
         ['https://example.com/forum-103-1.html', false], ['javascript:void(0)', false]

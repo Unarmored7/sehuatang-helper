@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.7.0
+// @version      1.7.1
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -467,7 +467,10 @@
             if (url.hostname !== location.hostname) return false;
             const match = url.pathname.match(/^\/forum-(\d+)-\d+\.html$/);
             const id = match ? match[1] : (url.pathname === '/forum.php' ? url.searchParams.get('fid') : '');
-            return id === '103' || id === '37';
+            // 高清中文字幕 includes 无码高清 (typeid=481) and 有码高清 (typeid=480).
+            // Search results may omit typeid, so retain the parent forum as well.
+            if (id === '103') return true;
+            return id === '37';
         } catch (error) { return false; }
     }
 
@@ -559,7 +562,7 @@
                 else row.setAttribute('data-sth-filtered', '1');
             });
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条 · ' +
-                (showAll ? '全部结果' : '高清中文字幕 / 亚洲有码原创');
+                (showAll ? '全部结果' : '高清中文字幕（含无码高清） / 亚洲有码原创');
             toggle.textContent = showAll ? '仅显示筛选结果' : '显示全部';
             toggle.setAttribute('aria-pressed', String(showAll));
             empty.hidden = count > 0;
