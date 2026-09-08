@@ -1,0 +1,331 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(require('node:path').join(__dirname, '../Sehuatang UI.user.js'), 'utf8');
+
+function fixture(href, preferences = {}) {
+    const nodes = new Map();
+    const classes = new Set();
+    const timers = [];
+    const observers = [];
+    const mount = { appendChild(node) { nodes.set(node.id, node); } };
+    const document = {
+        readyState: 'complete', title: 'Example', addEventListener() {}, removeEventListener() {},
+        body: { ...mount, textContent: '' }, head: mount,
+        documentElement: { ...mount, classList: {
+            add(...names) { names.forEach(n => classes.add(n)); },
+            remove(...names) { names.forEach(n => classes.delete(n)); },
+            contains(name) { return classes.has(name); }
+        } },
+        getElementById(id) { return nodes.get(id); },
+        querySelector() { return null; },
+        createElement() { return {
+            id: '', handlers: {}, addEventListener(name, callback) { this.handlers[name] = callback; }, setAttribute() {},
+            querySelector() { return {}; },
+            remove() { nodes.delete(this.id); }
+        }; }
+    };
+    const window = {
+        location: { href, reload() { window.reloaded = true; } }, addEventListener() {}, removeEventListener() {},
+        setTimeout(fn, delay) { timers.push({ fn, delay }); return timers.length; },
+        clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cancelled = true; },
+        setInterval() { return 1; }, clearInterval() {}
+    };
+    vm.runInNewContext(source, {
+        document, window, location: window.location, URL, console,
+        GM_getValue: (key, fallback) => key in preferences ? preferences[key] : fallback,
+        GM_setValue: (key, value) => { preferences[key] = value; },
+        MutationObserver: class {
+            constructor() { observers.push(this); }
+            observe() {} disconnect() { this.disconnected = true; }
+        }
+    });
+    return { nodes, classes, timers, observers, window };
+}
+
+test('forum timeout restores source styles and disconnects observers', () => {
+    const f = fixture('https://sehuatang.org/forum-103-1.html');
+    assert.ok(f.nodes.has('sth-app-style'));
+    f.timers.find(t => t.delay === 12000).fn();
+    assert.equal(f.nodes.has('sth-app-style'), false);
+    assert.equal(f.nodes.has('sth-app'), false);
+    assert.equal(f.classes.size, 0);
+    assert.ok(f.observers.every(o => o.disconnected));
+});
+
+test('query URL with omitted page is first page and falls back on timeout', () => {
+    const f = fixture('https://sehuatang.org/forum.php?mod=viewthread&tid=123#post_1');
+    f.timers.find(t => t.delay === 20000).fn();
+    assert.equal(f.nodes.has('sth-thread-style'), false);
+    assert.equal(f.classes.size, 0);
+    assert.ok(f.observers.every(o => o.disconnected));
+});
+
+test('HTML first page with query and hash falls back on timeout', () => {
+    const f = fixture('https://sehuatang.org/thread-123-1-2.html?extra=page#post_1');
+    f.timers.find(t => t.delay === 20000).fn();
+    assert.equal(f.nodes.has('sth-thread-app'), false);
+});
+
+test('second page offers navigation without polling replies as first post', () => {
+    for (const href of [
+        'https://sehuatang.org/thread-123-2-1.html',
+        'https://sehuatang.org/forum.php?mod=viewthread&tid=123&page=2'
+    ]) {
+        const f = fixture(href);
+        assert.ok(f.classes.has('sth-thread-ready'));
+        assert.equal(f.observers.length, 0);
+        assert.equal(f.timers.some(t => t.delay === 20000), false);
+    }
+});
+
+test('native search keeps its form and restores original nodes on fallback', () => {
+    const nodes = new Map();
+    function element(id = '') {
+        const node = {
+            id, children: [], parentNode: null, style: {}, attributes: {},
+            addEventListener() {}, removeEventListener() {},
+            setAttribute(name, value) { this.attributes[name] = value; },
+            get nextSibling() {
+                return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] || null;
+            },
+            get firstChild() { return this.children[0] || null; },
+            contains(other) { return this === other || this.children.some(n => n.contains(other)); },
+            appendChild(child) { return this.insertBefore(child, null); },
+            insertBefore(child, next) {
+                if (child.parentNode) {
+                    const siblings = child.parentNode.children;
+                    siblings.splice(siblings.indexOf(child), 1);
+                }
+                child.parentNode = this;
+                this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+                if (child.id) nodes.set(child.id, child);
+                return child;
+            },
+            querySelector() { return this.children.find(n => n.attributes['data-site-search']) || null; }
+        };
+        if (id) nodes.set(id, node);
+        return node;
+    }
+    const header = element('header');
+    const body = element('body');
+    const bar = element('scbar');
+    const form = element('scbar_form');
+    const input = element('scbar_txt');
+    input.value = 'example query';
+    const mod = { value: 'user' };
+    const fid = { value: '103' };
+    form.querySelector = selector => selector === 'input[name="mod"]' ? mod : selector === 'input[name="srhfid"]' ? fid : null;
+    form.method = 'post';
+    form.target = '_blank';
+    form.onsubmit = () => {};
+    const submitHandler = form.onsubmit;
+    form.appendChild(input);
+    bar.appendChild(form);
+    header.appendChild(bar);
+    const afterBar = element('after-bar');
+    header.appendChild(afterBar);
+    const menu = element('scbar_type_menu');
+    body.appendChild(menu);
+    const root = element('sth-app');
+    const shell = element('shell');
+    root.appendChild(shell);
+    const cleanupTasks = [];
+    const document = {
+        getElementById: id => nodes.get(id),
+        createElement: () => element(),
+        head: element('head')
+    };
+    const start = source.indexOf('    function mountSiteSearch(root) {');
+    const end = source.indexOf('    function startMainApp(', start);
+    const context = vm.createContext({ document, cleanupTasks });
+    vm.runInContext(source.slice(start, end), context);
+    context.mountSiteSearch(root);
+    assert.equal(mod.value, 'forum');
+    assert.equal(fid.value, '0');
+    const panel = root.firstChild;
+    assert.equal(panel.children[1], bar);
+    assert.equal(bar.children[0], form);
+    assert.equal(form.onsubmit, submitHandler);
+    assert.equal(form.method, 'post');
+    assert.equal(form.target, '_blank');
+    assert.equal(input.value, 'example query');
+    assert.equal(menu.parentNode, panel);
+    context.mountSiteSearch(root);
+    assert.equal(root.children.length, 2, 'repeated rendering must not duplicate search');
+    assert.equal(cleanupTasks.length, 2);
+    cleanupTasks.forEach(cleanup => cleanup());
+    assert.equal(mod.value, 'user');
+    assert.equal(fid.value, '103');
+    assert.equal(bar.parentNode, header);
+    assert.equal(bar.nextSibling, afterBar);
+    assert.equal(menu.parentNode, body);
+    assert.equal(menu.style.display, 'none');
+});
+
+function cooldownFixture(now, saved = new Map(), message = '') {
+    const callbacks = {};
+    const timers = [];
+    const input = { value: 'example' };
+    const label = { textContent: '搜索' };
+    const form = { querySelector: () => input, contains: node => node === input };
+    const button = { disabled: false, closest: () => form, querySelector: () => label,
+        setAttribute() {}, removeAttribute() {} };
+    const document = {
+        body: { textContent: message }, head: { appendChild() {} },
+        createElement: () => ({}),
+        getElementById: id => id === 'scbar_btn' ? button : null,
+        addEventListener: (name, callback) => { callbacks[name] = callback; }
+    };
+    const window = {
+        localStorage: { getItem: key => saved.get(key) || null, setItem: (key, value) => saved.set(key, value) },
+        setTimeout: callback => timers.push(callback),
+        setInterval: callback => { callbacks.tick = callback; },
+        addEventListener() {}
+    };
+    class Clock extends Date { static now() { return now; } }
+    const context = vm.createContext({ document, window, Date: Clock, cleanupTasks: [],
+        enhancementTimeout: window.setTimeout, enhancementInterval: window.setInterval,
+        normalizeText: value => (value || '').trim(), debugLog() {} });
+    const start = source.indexOf('    function isSearchRestrictedTime(now)');
+    vm.runInContext(source.slice(start, source.indexOf('    function startMainApp(', start)), context);
+    context.installSearchCooldown();
+    function event(target, key) { return { target, key, prevented: false,
+        preventDefault() { this.prevented = true; }, stopImmediatePropagation() {} }; }
+    return { context, button, label, form, input, callbacks, timers, event,
+        advance: ms => { now += ms; callbacks.tick(); } };
+}
+
+test('Beijing restriction boundaries do not depend on local timezone', () => {
+    const { context } = cooldownFixture(Date.parse('2026-09-08T12:59:00Z'));
+    for (const [iso, expected] of [
+        ['2026-09-08T12:59:59Z', false], // Beijing 20:59
+        ['2026-09-08T13:00:00Z', true],  // Beijing 21:00, Los Angeles 06:00 PDT
+        ['2026-09-08T16:00:00Z', true],  // Beijing midnight
+        ['2026-09-08T17:29:59Z', true],
+        ['2026-09-08T17:30:00Z', false]
+    ]) assert.equal(context.isSearchRestrictedTime(Date.parse(iso)), expected, iso);
+});
+
+test('cooldown blocks submit and Enter, survives reload, and unlocks at zero', () => {
+    const now = Date.parse('2026-09-08T13:00:00Z');
+    const saved = new Map();
+    const f = cooldownFixture(now, saved);
+    const first = f.event(f.form);
+    f.callbacks.submit(first);
+    assert.equal(first.prevented, false);
+    assert.equal(f.button.disabled, false, 'native submitter must remain enabled during serialization');
+    f.timers.forEach(callback => callback());
+    assert.equal(f.button.disabled, true);
+    assert.equal(f.label.textContent, '等待 120 秒');
+    const again = f.event(f.form);
+    f.callbacks.submit(again);
+    assert.equal(again.prevented, true);
+    const enter = f.event(f.input, 'Enter');
+    f.callbacks.keydown(enter);
+    assert.equal(enter.prevented, true);
+    const unrelated = f.event({}, 'Enter');
+    f.callbacks.keydown(unrelated);
+    assert.equal(unrelated.prevented, false);
+    const reloaded = cooldownFixture(now + 30000, saved);
+    assert.equal(reloaded.label.textContent, '等待 90 秒');
+    reloaded.advance(90000);
+    assert.equal(reloaded.button.disabled, false);
+    assert.equal(reloaded.label.textContent, '搜索');
+});
+
+test('server warning starts one conservative countdown without resetting on reload', () => {
+    const now = Date.parse('2026-09-08T13:00:00Z');
+    const saved = new Map();
+    const message = '搜索过于频繁，21:00-01:30限制搜索间隔120秒。';
+    const f = cooldownFixture(now, saved, message);
+    assert.equal(f.label.textContent, '等待 120 秒');
+    const reloaded = cooldownFixture(now + 20000, saved, message);
+    assert.equal(reloaded.label.textContent, '等待 100 秒');
+});
+
+test('search filtering checks forum identity instead of title keywords', () => {
+    const context = vm.createContext({ URL, location: { href: 'https://sehuatang.org/search.php?mod=forum', hostname: 'sehuatang.org' } });
+    const start = source.indexOf('    function isPreferredSearchForum');
+    vm.runInContext(source.slice(start, source.indexOf('    function enhanceSearchResults()', start)), context);
+    for (const [href, expected] of [
+        ['forum-103-1.html', true], ['forum.php?mod=forumdisplay&fid=103', true],
+        ['forum-166-1.html', false], ['forum-143-1.html', false],
+        ['forum-37-1.html', true], ['forum.php?mod=forumdisplay&fid=37', true], ['forum-370-1.html', false], ['forum-1030-1.html', false],
+        ['https://example.com/forum-103-1.html', false], ['javascript:void(0)', false]
+    ]) assert.equal(context.isPreferredSearchForum(href), expected, href);
+});
+
+
+test('page toggle switches in place repeatedly without reload', () => {
+    const preferences = {};
+    const f = fixture('https://sehuatang.org/forum-103-1.html', preferences);
+    const toggle = f.nodes.get('sth-ui-toggle');
+    for (let i = 0; i < 3; i++) {
+        toggle.handlers.click();
+        assert.equal(preferences['sth-ui-enabled'], false);
+        assert.equal(f.nodes.has('sth-app'), false);
+        assert.equal(f.nodes.has('sth-app-style'), false);
+        assert.equal(toggle.textContent, '启用增强');
+        assert.equal(f.window.reloaded, undefined);
+        toggle.handlers.click();
+        assert.equal(preferences['sth-ui-enabled'], true);
+        assert.equal(f.nodes.has('sth-app'), true);
+        assert.equal(toggle.textContent, '停用增强');
+        assert.equal(f.window.reloaded, undefined);
+    }
+    toggle.handlers.click();
+    const disabled = fixture('https://sehuatang.org/forum-103-1.html', preferences);
+    assert.equal(disabled.nodes.has('sth-app'), false);
+    disabled.nodes.get('sth-ui-toggle').handlers.click();
+    assert.equal(disabled.nodes.has('sth-app'), true);
+    assert.equal(disabled.window.reloaded, undefined);
+});
+
+
+test('callbacks from a previous activation cannot tear down the new interface', () => {
+    const f = fixture('https://sehuatang.org/forum-103-1.html');
+    const oldTimeouts = f.timers.slice();
+    const toggle = f.nodes.get('sth-ui-toggle');
+    toggle.handlers.click();
+    toggle.handlers.click();
+    oldTimeouts.forEach(timer => timer.fn());
+    assert.equal(f.nodes.has('sth-app'), true);
+    assert.equal(f.nodes.has('sth-app-style'), true);
+    assert.equal(f.window.reloaded, undefined);
+});
+
+test('age gate watcher handles later appearances and idle-tab resume without repeat clicks', () => {
+    let gate = false;
+    let clicks = 0;
+    const entry = {};
+    const events = {};
+    let poll;
+    const context = vm.createContext({
+        UI_ENABLED: true,
+        document: { querySelector: () => gate ? entry : null,
+            addEventListener: (name, fn) => { events[name] = fn; },
+            removeEventListener: name => { delete events[name]; } },
+        window: { clearInterval() {},
+            addEventListener: (name, fn) => { events[name] = fn; },
+            removeEventListener: name => { delete events[name]; } },
+        enhancementInterval: fn => { poll = fn; return 1; },
+        isAgeGatePage: () => gate,
+        clickAgeGateEntry: () => { clicks++; }
+    });
+    const start = source.indexOf('    let stopAgeGateWatch');
+    vm.runInContext(source.slice(start, source.indexOf('    function getMountTarget()', start)), context);
+    context.watchAgeGate(false);
+    assert.equal(clicks, 0);
+    gate = true;
+    events.visibilitychange();
+    assert.equal(clicks, 1);
+    poll(); events.pageshow();
+    assert.equal(clicks, 1);
+    gate = false; poll();
+    gate = true; poll();
+    assert.equal(clicks, 2);
+    vm.runInContext('stopAgeGateWatch()', context);
+    assert.equal(Object.keys(events).length, 0);
+});
