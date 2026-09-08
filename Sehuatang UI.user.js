@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.6.4
+// @version      1.7.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -124,108 +124,29 @@
         return /^[A-Z]{2,10}[\-_ ]?\d{2,5}\b/.test(titleText);
     }
 
-    function extractActorAndTitle(rest) {
-        const separatedMatch = rest.match(/^(.+?)(?:\s+|[,，!！?？。．、~～\-—]+)([^\s,，!！?？。．、~～\-—]{2,12})$/);
-        if (separatedMatch) return { title: normalizeText(separatedMatch[1]), actor: normalizeText(separatedMatch[2]) };
-        const attachedMatch = rest.match(/^(.+?)([ぁ-ゟァ-ヿ一-龥々]{2,8})$/);
-        if (attachedMatch) return { title: normalizeText(attachedMatch[1]), actor: normalizeText(attachedMatch[2]) };
-        return null;
-    }
-
-    function splitActorNames(actorText) {
-        return normalizeText(actorText).split(/\s+and\s+/i).map(function (name) {
-            return normalizeText(name);
-        }).filter(Boolean);
-    }
-
     function stripBracketNoise(text) {
-        return normalizeText(text)
-            .replace(/^\s*(?:\[?无码高清\]?\s*)+/g, '')
-            .replace(/^\s*(?:\[?中文字幕\]?\s*)+/g, '')
-            .replace(/^\s*(?:\[[^\]]*\]\s*)+/g, '')
-            .replace(/\s*\[[^\]]*自译征用[^\]]*\]\s*/g, ' ')
-            .trim();
-    }
-
-    function findChineseTitleIndex(text) {
-        return text.search(/[《「『【\u4e00-\u9fff]/);
-    }
-
-    function looksLikeActorSegment(segment) {
-        if (!segment || /[\u4e00-\u9fff]/.test(segment)) return false;
-        const normalized = segment.replace(/\./g, ' ').trim();
-        if (!normalized) return false;
-        if (/\b(?:anal|obsessed|scene|part|chapter|episode)\b/i.test(normalized)) return false;
-        return /^[A-Za-z][A-Za-z'\- ]*(?:\s+And\s+[A-Za-z][A-Za-z'\- ]*)*$/i.test(normalized);
-    }
-
-    function splitWesternPrefix(prefix) {
-        const trimmed = normalizeText(prefix).replace(/\.+$/g, '');
-        const rawTokens = trimmed ? trimmed.split('.').filter(Boolean) : [];
-        if (!rawTokens.length) return { actorSegment: '', englishTitle: '' };
-        let actorTokenCount = rawTokens.length;
-        for (let i = 1; i <= rawTokens.length; i++) {
-            const actorCandidate = rawTokens.slice(0, i).join(' ');
-            if (looksLikeActorSegment(actorCandidate)) actorTokenCount = i;
-        }
-        return {
-            actorSegment: rawTokens.slice(0, actorTokenCount).join(' '),
-            englishTitle: rawTokens.slice(actorTokenCount).join(' ')
-        };
-    }
-
-    function parseWesternSubtitleTitle(titleText) {
-        const cleaned = stripBracketNoise(titleText);
-        const matched = cleaned.match(/^([A-Za-z0-9][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9]*)*)\.(\d{2}\.\d{2}\.\d{2}|E\d+)\.(.+)$/i);
-        if (!matched) return null;
-        const studio = matched[1].replace(/\./g, ' ');
-        const remainder = normalizeText(matched[3]);
-        if (!remainder) return null;
-        const chineseIndex = findChineseTitleIndex(remainder);
-        const prefix = chineseIndex === -1 ? remainder : normalizeText(remainder.slice(0, chineseIndex));
-        const chineseTitle = chineseIndex === -1 ? '' : normalizeText(remainder.slice(chineseIndex));
-        const split = splitWesternPrefix(prefix);
-        const actorSegment = normalizeText(split.actorSegment);
-        const englishTitle = normalizeText(split.englishTitle);
-        if (!looksLikeActorSegment(actorSegment)) return null;
-        return { code: studio, actors: splitActorNames(actorSegment), title: chineseTitle || englishTitle || '' };
-    }
-
-    function parseFc2Title(titleText) {
-        const normalized = normalizeText(titleText)
-            .replace(/^\s*(?:\[?无码高清\]?\s*)+/g, '')
-            .replace(/^\s*(?:\[?中文字幕\]?\s*)+/g, '')
-            .replace(/\s*\[[^\]]*自译征用[^\]]*\]\s*/g, ' ')
-            .trim();
-        const matched = normalized.match(/(FC2PPV[-_ ]?\d+)/i);
-        if (!matched) return null;
-        const code = matched[1].replace(/[_ ]+/g, '-').toUpperCase();
-        const rest = normalizeText(normalized.slice(matched.index + matched[1].length)).replace(/^【[^】]*】\s*/g, '');
-        return { code: code, actors: [], title: rest };
-    }
-
-    function parseCodedJavTitle(titleText) {
-        const stripped = stripBracketNoise(titleText);
-        const matched = stripped.match(/^([A-Z]{2,10}[\-_ ]?\d{2,5})\s*(.*)$/);
-        if (!matched) return null;
-        const code = matched[1].replace(/\s+/g, '-');
-        const rest = normalizeText(matched[2]).replace(/^(\[[^\]]+\]\s*)+/, '');
-        if (!rest) return { code: code, actors: [], title: '' };
-        const parsed = extractActorAndTitle(rest);
-        if (!parsed || !parsed.actor || !parsed.title) return { code: code, actors: [], title: rest };
-        return { code: code, actors: [parsed.actor], title: parsed.title };
-    }
-
-    function formatCodedJavTitle(titleText) {
-        return parseCodedJavTitle(titleText);
+        // Remove only explicitly known editorial markers, not arbitrary bracketed metadata.
+        return normalizeText(normalizeText(text).replace(
+            /\[(?:自提征用|自译征用)\]|【(?:自提征用|自译征用)】/g, ' '
+        ));
     }
 
     function formatThreadTitle(rawTitle) {
-        let formatted = null;
-        if (/FC2PPV/i.test(rawTitle)) formatted = parseFc2Title(rawTitle);
-        else if (rawTitle.indexOf('[中文字幕]') !== -1) formatted = parseWesternSubtitleTitle(rawTitle);
-        else if (isJavStyleTitle(stripBracketNoise(rawTitle))) formatted = parseCodedJavTitle(rawTitle);
-        return formatted || { code: '', actors: [], title: stripBracketNoise(rawTitle) || rawTitle };
+        const originalTitle = normalizeText(rawTitle);
+        const cleaned = stripBracketNoise(originalTitle);
+        // Bracketed version/subtitle information stays in the displayed title.
+        const prefix = cleaned.match(/^(?:(?:\[[^\]]*\]|【[^】]*】)\s*)*/)[0];
+        const candidate = cleaned.slice(prefix.length);
+        const fc2 = candidate.match(/^FC2[-_ ]*PPV[-_ ]*(\d{2,10})(?![A-Za-z0-9])/i);
+        const coded = fc2 ? null : candidate.match(/^([A-Z]{2,10})[-_ ]?(\d{2,5})(?![A-Za-z0-9])/i);
+        const matched = fc2 || coded;
+        if (!matched) return { code: '', actors: [], title: cleaned, originalTitle: originalTitle };
+        return {
+            code: fc2 ? 'FC2PPV-' + fc2[1] : coded[1].toUpperCase() + '-' + coded[2],
+            actors: [],
+            title: normalizeText(prefix + candidate.slice(matched[0].length)),
+            originalTitle: originalTitle
+        };
     }
 
     function isAgeGatePage() {
@@ -986,7 +907,7 @@ const APP_ID = 'sth-thread-app';
             if (!forceRender && !downloadLinks.length) return retryThreadRender((attempt || 0) + 1);
             debugLog('thread render start', { title: title, imageCount: images.length, magnetCount: magnets.length, downloadCount: downloadLinks.length, url: location.href });
             shell.innerHTML = [
-                '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="https://sehuatang.org/forum-103-1.html">返回列表</a></div></div></section>',
+                '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="https://sehuatang.org/forum-103-1.html">返回列表</a></div></div></section>',
                 '<section class="sth-panel"><h3 class="sth-section-title">下载链接</h3>' + renderMagnets(downloadLinks) + '</section>',
                 '<section class="sth-panel"><h3 class="sth-section-title">预览图片</h3>' + renderGallery(images) + '</section>'
             ].join('');
@@ -1385,22 +1306,11 @@ const TABLE_ID = 'threadlisttableid';
         const originalTitle = normalizeText(titleLink.textContent);
         const typeText = getThreadTypeText(tbody);
         const hot = isHotThread(tbody);
-        let formatted = null;
-
-        if (typeText === '有码高清' && isJavStyleTitle(originalTitle)) {
-            formatted = formatCodedJavTitle(originalTitle);
-        } else if (typeText === '无码高清') {
-            formatted = parseFc2Title(originalTitle);
-        }
-
-        if (!formatted && originalTitle.indexOf('[中文字幕]') !== -1) {
-            formatted = parseWesternSubtitleTitle(originalTitle);
-        }
-
-        if (!formatted) formatted = { code: '', actors: [], title: originalTitle };
+        const formatted = formatThreadTitle(originalTitle);
 
         return {
             href: titleLink.href,
+            originalTitle: originalTitle,
             filter: inferFilter(typeText),
             hot: hot,
             date: getThreadDateText(tbody),
@@ -1565,7 +1475,7 @@ const TABLE_ID = 'threadlisttableid';
             '<div class="sth-day-actions"><span class="sth-day-count">' + escapeHtml(String(group.items.length)) + ' 帖</span><button class="sth-open-day" data-open-date="' + escapeHtml(group.date) + '">打开当天全部</button></div>' +
             '</div>' +
             group.items.map(function (item) {
-                return '<a class="sth-card ' + escapeHtml(item.accentClass || '') + '" href="' + escapeHtml(item.href) + '" target="_blank" rel="noreferrer"><div class="sth-card-title">' + renderTitle(item) + '</div>' +
+                return '<a class="sth-card ' + escapeHtml(item.accentClass || '') + '" title="' + escapeHtml(item.originalTitle) + '" href="' + escapeHtml(item.href) + '" target="_blank" rel="noreferrer"><div class="sth-card-title">' + renderTitle(item) + '</div>' +
                     '<div class="sth-card-meta">' + escapeHtml(item.date || '') + '</div></a>';
             }).join('') +
             '</section>';

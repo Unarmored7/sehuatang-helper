@@ -329,3 +329,31 @@ test('age gate watcher handles later appearances and idle-tab resume without rep
     vm.runInContext('stopAgeGateWatch()', context);
     assert.equal(Object.keys(events).length, 0);
 });
+
+test('conservative title parsing preserves names, descriptions and useful metadata', () => {
+    const context = vm.createContext({});
+    const start = source.indexOf('    function normalizeText');
+    vm.runInContext(source.slice(start, source.indexOf('    function isAgeGatePage()', start)), context);
+    const cases = [
+        ['ABC-123 示例标题 山田花子', 'ABC-123', '示例标题 山田花子'],
+        ['ABC-123 示例标题没有分隔', 'ABC-123', '示例标题没有分隔'],
+        ['abc_123 [自提征用]示例 山田花子 佐藤美咲', 'ABC-123', '示例 山田花子 佐藤美咲'],
+        ['ABC123 [字幕版][4K]示例', 'ABC-123', '[字幕版][4K]示例'],
+        ['[中文字幕] ABC-123 示例[修复版]', 'ABC-123', '[中文字幕] 示例[修复版]'],
+        ['FC2-PPV-1234567 【4K】示例', 'FC2PPV-1234567', '【4K】示例'],
+        ['fc2 ppv 1234567 示例', 'FC2PPV-1234567', '示例'],
+        ['Studio.26.08.26.Jane.Doe.Sample.Title 示例', '', 'Studio.26.08.26.Jane.Doe.Sample.Title 示例'],
+        ['[珍藏版]无番号标题[中文字幕]', '', '[珍藏版]无番号标题[中文字幕]'],
+        ['ABC-123456 示例', '', 'ABC-123456 示例'],
+        ['ABC-123X 示例', '', 'ABC-123X 示例'],
+        ['合集 ABC-123 DEF-456', '', '合集 ABC-123 DEF-456'],
+        ['ABC-123', 'ABC-123', '']
+    ];
+    for (const [raw, code, title] of cases) {
+        const result = context.formatThreadTitle(raw);
+        assert.equal(result.code, code, raw);
+        assert.equal(result.title, title, raw);
+        assert.equal(result.actors.length, 0, raw);
+        assert.equal(result.originalTitle, raw, raw);
+    }
+});
