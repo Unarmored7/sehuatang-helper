@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.7.2
+// @version      1.8.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -124,29 +124,32 @@
         return /^[A-Z]{2,10}[\-_ ]?\d{2,5}\b/.test(titleText);
     }
 
-    function stripBracketNoise(text) {
-        // Remove only explicitly known editorial markers, not arbitrary bracketed metadata.
-        return normalizeText(normalizeText(text).replace(
-            /\[(?:自提征用|自译征用)\]|【(?:自提征用|自译征用)】/g, ' '
-        ));
-    }
-
     function formatThreadTitle(rawTitle) {
         const originalTitle = normalizeText(rawTitle);
-        const cleaned = stripBracketNoise(originalTitle);
-        // Bracketed version/subtitle information stays in the displayed title.
-        const prefix = cleaned.match(/^(?:(?:\[[^\]]*\]|【[^】]*】)\s*)*/)[0];
-        const candidate = cleaned.slice(prefix.length);
-        const fc2 = candidate.match(/^FC2[-_ ]*PPV[-_ ]*(\d{2,10})(?![A-Za-z0-9])/i);
-        const coded = fc2 ? null : candidate.match(/^([A-Z]{2,10})[-_ ]?(\d{2,5})(?![A-Za-z0-9])/i);
+        const tags = [];
+        const cleaned = normalizeText(originalTitle.replace(/\[([^\[\]]+)\]|【([^【】]+)】/g, function (match, square, fullwidth) {
+            const label = normalizeText(square || fullwidth);
+            if (!label) return match;
+            const tag = label === '自提征用' ? '官方' : label;
+            if (tags.indexOf(tag) === -1) tags.push(tag);
+            return ' ';
+        }));
+        const fc2 = cleaned.match(/^FC2[-_ ]*PPV[-_ ]*(\d{2,10})(?![A-Za-z0-9])/i);
+        const coded = fc2 ? null : cleaned.match(/^([A-Z]{2,10})[-_ ]?(\d{2,5})(?![A-Za-z0-9])/i);
         const matched = fc2 || coded;
-        if (!matched) return { code: '', actors: [], title: cleaned, originalTitle: originalTitle };
         return {
-            code: fc2 ? 'FC2PPV-' + fc2[1] : coded[1].toUpperCase() + '-' + coded[2],
+            code: fc2 ? 'FC2PPV-' + fc2[1] : coded ? coded[1].toUpperCase() + '-' + coded[2] : '',
             actors: [],
-            title: normalizeText(prefix + candidate.slice(matched[0].length)),
+            tags: tags,
+            title: matched ? normalizeText(cleaned.slice(matched[0].length)) : cleaned,
             originalTitle: originalTitle
         };
+    }
+
+    function renderMetadataTags(tags, className) {
+        return (tags || []).map(function (tag) {
+            return '<span class="' + className + '">' + escapeHtml(tag) + '</span>';
+        }).join('');
     }
 
     function isAgeGatePage() {
@@ -495,6 +498,7 @@
             const title = formatThreadTitle(originalTitle);
             link.title = originalTitle;
             link.innerHTML = (title.code ? '<span class="sth-result-code">' + escapeHtml(title.code) + '</span>' : '') +
+                renderMetadataTags(title.tags, 'sth-result-code') +
                 title.actors.map(function (actor) { return '<span class="sth-result-actor">' + escapeHtml(actor) + '</span>'; }).join('') +
                 '<span>' + escapeHtml(title.title) + '</span>';
         });
@@ -837,6 +841,7 @@ const APP_ID = 'sth-thread-app';
     function renderTitle(title) {
         const parts = [];
         if (title.code) parts.push('<span class="sth-tag sth-tag-code">' + escapeHtml(title.code) + '</span>');
+        parts.push(renderMetadataTags(title.tags, 'sth-tag sth-tag-code'));
         for (let i = 0; i < title.actors.length; i++) {
             parts.push('<span class="sth-tag sth-tag-actor">' + escapeHtml(title.actors[i]) + '</span>');
         }
@@ -1281,20 +1286,12 @@ const TABLE_ID = 'threadlisttableid';
         return !!tbody.querySelector('img[alt="heatlevel"], img[title^="热度:"]');
     }
 
-    function isUncensoredCrackedJavThread(tbody) {
-        if (tbody.id.indexOf('normalthread_') !== 0) return false;
-        if (getThreadTypeText(tbody) !== '无码高清') return false;
-        const titleText = getThreadTitleText(tbody);
-        return isJavStyleTitle(titleText) && /无码破解/.test(titleText);
-    }
-
     function shouldHideSourceRow(tbody) {
         const id = tbody.id || '';
         if (id === 'separatorline') return true;
         if (id.indexOf('stickthread_') === 0) return true;
         if (tbody.querySelector('img[src*="ann_icon"]')) return true;
         if (tbody.querySelector('td[colspan], .show-text, .show-text2')) return true;
-        if (isUncensoredCrackedJavThread(tbody)) return true;
         const title = tbody.querySelector('th strong.xst');
         return !!title && normalizeText(title.textContent).indexOf('公告:') === 0;
     }
@@ -1323,6 +1320,7 @@ const TABLE_ID = 'threadlisttableid';
             date: getThreadDateText(tbody),
             views: getThreadViewCount(tbody),
             code: formatted.code || '',
+            tags: formatted.tags,
             actors: Array.isArray(formatted.actors) ? formatted.actors : [],
             title: formatted.title || ''
         };
@@ -1333,6 +1331,7 @@ const TABLE_ID = 'threadlisttableid';
         if (item.category) pieces.push('<span class="sth-tag sth-tag-category sth-tag-category-' + escapeHtml(item.filter) + '">' + escapeHtml(item.category) + '</span>');
         if (item.hot) pieces.push('<span class="sth-tag sth-tag-hot">HOT</span>');
         if (item.code) pieces.push('<span class="sth-tag sth-tag-code">' + escapeHtml(item.code) + '</span>');
+        pieces.push(renderMetadataTags(item.tags, 'sth-tag sth-tag-code'));
         for (let i = 0; i < item.actors.length; i++) {
             pieces.push('<span class="sth-tag sth-tag-actor">' + escapeHtml(item.actors[i]) + '</span>');
         }
@@ -1343,6 +1342,7 @@ const TABLE_ID = 'threadlisttableid';
     function getSearchHaystack(item) {
         return normalizeText([
             item.category,
+            (item.tags || []).join(' '),
             item.code,
             item.actors.join(' '),
             item.title,
