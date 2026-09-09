@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.7.1
+// @version      1.7.2
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1092,6 +1092,9 @@ const TABLE_ID = 'threadlisttableid';
             '.sth-card-title .sth-tag { margin-bottom: 6px; }',
             '.sth-card-meta { color: #8fa1bf; font-size: 12px; letter-spacing: 0.04em; white-space: nowrap; justify-self: end; align-self: start; padding-top: 4px; }',
             '.sth-tag { display: inline-block; margin-right: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
+            '.sth-tag-category { background: #e2e8f0; color: #334155; }',
+            '.sth-tag-category-coded { background: #c7f1e2; color: #145540; }',
+            '.sth-tag-category-uncensored { background: #e8d8ff; color: #613599; }',
             '.sth-tag-hot { background: #ffd9cf; color: #af2f1e; }',
             '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
             '.sth-tag-actor { background: #ffe5cb; color: #8f4f12; }',
@@ -1315,6 +1318,7 @@ const TABLE_ID = 'threadlisttableid';
             href: titleLink.href,
             originalTitle: originalTitle,
             filter: inferFilter(typeText),
+            category: typeText,
             hot: hot,
             date: getThreadDateText(tbody),
             views: getThreadViewCount(tbody),
@@ -1326,6 +1330,7 @@ const TABLE_ID = 'threadlisttableid';
 
     function renderTitle(item) {
         const pieces = [];
+        if (item.category) pieces.push('<span class="sth-tag sth-tag-category sth-tag-category-' + escapeHtml(item.filter) + '">' + escapeHtml(item.category) + '</span>');
         if (item.hot) pieces.push('<span class="sth-tag sth-tag-hot">HOT</span>');
         if (item.code) pieces.push('<span class="sth-tag sth-tag-code">' + escapeHtml(item.code) + '</span>');
         for (let i = 0; i < item.actors.length; i++) {
@@ -1337,6 +1342,7 @@ const TABLE_ID = 'threadlisttableid';
 
     function getSearchHaystack(item) {
         return normalizeText([
+            item.category,
             item.code,
             item.actors.join(' '),
             item.title,
@@ -1375,7 +1381,7 @@ const TABLE_ID = 'threadlisttableid';
 
     function getItemsSignature(items) {
         return items.map(function (item) {
-            return [item.href, item.filter, item.date].join('|');
+            return [item.href, item.filter, item.category, item.date].join('|');
         }).join('||');
     }
 
