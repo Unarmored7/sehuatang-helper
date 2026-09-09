@@ -369,9 +369,12 @@ test('bracket labels become deduplicated tags and uncensored rows remain visible
     const context = vm.createContext({});
     const start = source.indexOf('    function normalizeText');
     vm.runInContext(source.slice(start, source.indexOf('    function isAgeGatePage()', start)), context);
-    const parsed = context.formatThreadTitle('ABC-123 [自提征用][4K]示例【中文字幕】[4K]');
+    const parsed = context.formatThreadTitle('ABC-123 [自提征用][自译征用][4K]示例【中文字幕】[4K]');
     assert.deepEqual(Array.from(parsed.tags), ['官方', '4K', '中文字幕']);
     assert.equal(parsed.title, '示例');
+    for (const marker of ['[自译征用]', '【自译征用】']) {
+        assert.deepEqual(Array.from(context.formatThreadTitle('ABC-123 ' + marker + ' 示例').tags), ['官方']);
+    }
     assert.match(context.renderMetadataTags(['<script>'], 'tag'), /&lt;script&gt;/);
     const rowStart = source.indexOf('    function shouldHideSourceRow');
     vm.runInContext(source.slice(rowStart, source.indexOf('    function inferFilter', rowStart)), context);

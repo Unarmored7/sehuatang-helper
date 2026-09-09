@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.8.0
+// @version      1.8.1
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -130,7 +130,7 @@
         const cleaned = normalizeText(originalTitle.replace(/\[([^\[\]]+)\]|【([^【】]+)】/g, function (match, square, fullwidth) {
             const label = normalizeText(square || fullwidth);
             if (!label) return match;
-            const tag = label === '自提征用' ? '官方' : label;
+            const tag = (label === '自提征用' || label === '自译征用') ? '官方' : label;
             if (tags.indexOf(tag) === -1) tags.push(tag);
             return ' ';
         }));
