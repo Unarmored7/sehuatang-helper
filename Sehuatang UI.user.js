@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.6.0
+// @version      2.7.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -54,10 +54,12 @@
     const OFFICIAL_LIST_TTL = 24 * 60 * 60 * 1000;
     const AUTHOR_ROLE_TTL = 7 * 24 * 60 * 60 * 1000;
     const AUTHOR_LOOKUP_CONCURRENCY = 4;
-    // Discuz usergroups: 1 = 管理员, 2 = 超级版主, 3 = 版主.
-    const STAFF_GROUP_IDS = ['1', '2', '3'];
+    // Discuz usergroups: 1 = 管理员, 2 = 超级版主, 3 = 版主, 43 = 发帖组 (官方内容发布组).
+    const STAFF_GROUP_IDS = ['1', '2', '3', '43'];
     // Author link colors in forum/search rows: 版主/超级版主 and 管理员.
     const STAFF_AUTHOR_COLORS = ['#0033ff', '#ffcc00'];
+    // 自提字幕区 / 自译字幕区 / 字幕分享区 (subtitle files only, not video boards).
+    const SUBTITLE_FORUM_IDS = ['121', '145', '146'];
     const AGE_GATE_SELECTOR = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
 
     const DEBUG = typeof GM_getValue === 'function' ? !!GM_getValue(DEBUG_KEY, false) : false;
@@ -178,6 +180,25 @@
             const queryMatch = String(href).match(/[?&]tid=(\d+)/i);
             return queryMatch ? queryMatch[1] : '';
         }
+    }
+
+    function extractForumId(href) {
+        if (!href) return '';
+        try {
+            const url = new URL(href, getSiteOrigin());
+            const pathMatch = url.pathname.match(/^\/forum-(\d+)-\d+\.html$/);
+            if (pathMatch) return pathMatch[1];
+            if (url.pathname === '/forum.php') return url.searchParams.get('fid') || '';
+            return '';
+        } catch (error) {
+            const match = String(href).match(/[?&]fid=(\d+)/);
+            return match ? match[1] : '';
+        }
+    }
+
+    function isSubtitleForumHref(href) {
+        const id = extractForumId(href);
+        return !!id && SUBTITLE_FORUM_IDS.indexOf(id) !== -1;
     }
 
     function formatViewCount(views) {
@@ -404,7 +425,7 @@
     }
 
     function isStaffGroupLabel(label) {
-        return /管理员|超级版主|版主/.test(String(label || ''));
+        return /管理员|超级版主|版主|发帖组/.test(String(label || ''));
     }
 
     function isStaffGroup(groups) {
@@ -1828,6 +1849,12 @@
             const originalTooltip = link.getAttribute('title');
             const threadId = extractThreadId(link.href);
             const author = getSearchRowAuthor(row);
+            const paragraphs = row.querySelectorAll('p');
+            const meta = paragraphs && paragraphs.length ? paragraphs[paragraphs.length - 1] : row;
+            const subtitleBoard = !!(meta && meta.querySelectorAll) &&
+                Array.from(meta.querySelectorAll('a[href]')).some(function (anchor) {
+                    return isSubtitleForumHref(anchor.href || anchor.getAttribute('href'));
+                });
             function onRowClick(event) {
                 const cardTag = event && event.target && event.target.closest ? event.target.closest('[data-card-tag]') : null;
                 if (cardTag) {
@@ -1863,6 +1890,7 @@
                 link: link,
                 threadId: threadId,
                 author: author,
+                subtitleBoard: subtitleBoard,
                 code: title.code || '',
                 titleText: title.title || '',
                 tags: title.tags || [],
@@ -1954,6 +1982,7 @@
             const includeSet = new Set(effectiveFilters.include.map(normalizeTagKey));
             let count = 0;
             let privateCount = 0;
+            let subtitleCount = 0;
             let hiddenOwnedCount = 0;
             let hiddenNonSoloCount = 0;
             const scopedItems = [];
@@ -1975,13 +2004,15 @@
                 }
                 const official = isOfficialAuthor(entry.author);
                 if (!official) privateCount += 1;
-                if (official) scopedItems.push(entry);
+                else if (entry.subtitleBoard) subtitleCount += 1;
+                const candidate = official && !entry.subtitleBoard;
+                if (candidate) scopedItems.push(entry);
                 const localMatch = entry.code ? localMatches[entry.code] : null;
                 const hiddenByOwned = localLibConfig.enabled && shouldHideByLocalStatus(localMatch, hideOwned, false);
                 const hiddenByNonSolo = localLibConfig.enabled && !hiddenByOwned && shouldHideByLocalStatus(localMatch, false, hideNonSolo);
-                if (official && hiddenByOwned) hiddenOwnedCount += 1;
-                if (official && hiddenByNonSolo) hiddenNonSoloCount += 1;
-                const visible = official && !hiddenByOwned && !hiddenByNonSolo && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
+                if (candidate && hiddenByOwned) hiddenOwnedCount += 1;
+                if (candidate && hiddenByNonSolo) hiddenNonSoloCount += 1;
+                const visible = candidate && !hiddenByOwned && !hiddenByNonSolo && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
                 if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
                 else entry.row.setAttribute('data-sth-filtered', '1');
             });
@@ -2009,6 +2040,7 @@
                 : '';
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
                 (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') +
+                (subtitleCount ? ' · 已屏蔽 ' + subtitleCount + ' 条字幕区帖' : '') +
                 (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') +
                 (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : '') +
                 (hasTagFilter ? ' · 已启用标签筛选' : '') + localSummary;
@@ -2032,8 +2064,10 @@
                 localConfigBtn.title = '已连接 ' + localLibConfig.url + ' · 点击打开管理面板，Alt+点击修改配置';
             }
             if (count === 0) {
-                const emptyText = scopedItems.length === 0 && privateCount > 0
-                    ? '本页结果均来自私人用户，已全部屏蔽（' + privateCount + ' 条）。可继续查看下一页。'
+                const blockedCount = privateCount + subtitleCount;
+                const emptyText = scopedItems.length === 0 && blockedCount > 0
+                    ? '本页结果均被屏蔽（私人发布 ' + privateCount + ' 条' +
+                        (subtitleCount ? '、字幕区 ' + subtitleCount + ' 条' : '') + '）。可继续查看下一页。'
                     : '本页没有符合条件的官方发布。可调整筛选条件或继续查看下一页。';
                 const emptyButtons = [
                     hiddenOwnedCount > 0
@@ -2920,6 +2954,7 @@
             localMeta: null,
             localLookupSig: '',
             tagsExpanded: false,
+            authorLookupStarted: false,
             renderedItems: [],
             lastRenderedUrl: '',
             lastRenderedSignature: '',
@@ -3651,6 +3686,12 @@
                     }
                 }
                 restoreInputDraft(shell, '[data-block-kw-input]', kwDraft);
+                if (!state.authorLookupStarted && typeof fetch === 'function') {
+                    state.authorLookupStarted = true;
+                    resolveAuthorRoles(rawItems.map(function (item) { return item.author; }), function () {
+                        if (!appStopped) renderApp(true);
+                    });
+                }
             } catch (error) {
                 debugLog('forum render exception', error);
                 revealOriginalPage('sth-loading', 'sth-ready', APP_ID);
@@ -3783,6 +3824,8 @@
             normalizeText: normalizeText,
             escapeHtml: escapeHtml,
             extractThreadId: extractThreadId,
+            extractForumId: extractForumId,
+            isSubtitleForumHref: isSubtitleForumHref,
             formatViewCount: formatViewCount,
             formatThreadTitle: formatThreadTitle,
             renderMetadataTags: renderMetadataTags,

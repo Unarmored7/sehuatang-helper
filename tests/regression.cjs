@@ -614,6 +614,7 @@ test('official maintainer identity parsing and author classification', () => {
         updatedAt: Date.now(),
         authors: {
             '560813': { name: '82h8oeddq', staff: true, group: '版主', checkedAt: Date.now() },
+            '146216': { name: 'Hero168', staff: true, group: '发帖组', checkedAt: Date.now() },
             '396576': { name: '求社保', staff: false, group: 'Lv8 武林高手', checkedAt: Date.now() },
             '999901': { name: 'OldStaff', staff: true, group: '版主', checkedAt: Date.now() - 30 * 24 * 60 * 60 * 1000 }
         }
@@ -636,6 +637,7 @@ test('official maintainer identity parsing and author classification', () => {
     assert.equal(api.isStaffProfileHtml(privateHtml), false);
     assert.equal(api.isStaffProfileHtml('<a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=2" target="_blank"><font color="#0033FF">超级版主</font></a>'), true);
     assert.equal(api.isStaffProfileHtml('<a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=25" target="_blank"><font color="#CC0000">自提精英</font></a>'), false);
+    assert.equal(api.isStaffProfileHtml('<a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=43" target="_blank">发帖组</a>'), true, 'official posting group is recognized');
 
     assert.equal(api.isOfficialAuthor({ name: '82h8oeddq', uid: '560813', color: '' }), true, 'moderator list entry is official');
     assert.equal(api.isOfficialAuthor({ name: '任意名称', uid: '777777', color: '#0033ff' }), true, 'staff color is official');
@@ -645,7 +647,18 @@ test('official maintainer identity parsing and author classification', () => {
     assert.equal(api.isOfficialAuthor({ name: '求社保', uid: '396576', color: '' }), false, 'cached private author is hidden');
     assert.equal(api.isOfficialAuthor({ name: 'OldStaff', uid: '999901', color: '' }), false, 'stale staff cache is ignored');
     assert.equal(api.isOfficialAuthor({ name: 'hge168', uid: '426844', color: '#CC0000' }), false, 'private elite color is not official');
+    assert.equal(api.isOfficialAuthor({ name: 'Hero168', uid: '146216', color: '#CC0000' }), true, 'cached 发帖组 author is official despite shared color');
+    assert.equal(api.isOfficialAuthor({ name: '未知作者', uid: '777780', color: '#CC0000' }), false, 'ambiguous color alone cannot grant official status');
     assert.equal(api.isOfficialAuthor(null), false);
+
+    assert.equal(api.extractForumId('https://sehuatang.org/forum-145-1.html'), '145');
+    assert.equal(api.extractForumId('https://sehuatang.org/forum.php?mod=forumdisplay&fid=146&page=2'), '146');
+    assert.equal(api.isSubtitleForumHref('https://sehuatang.org/forum-121-1.html'), true);
+    assert.equal(api.isSubtitleForumHref('https://sehuatang.org/forum-145-1.html'), true);
+    assert.equal(api.isSubtitleForumHref('https://sehuatang.org/forum-146-1.html'), true);
+    assert.equal(api.isSubtitleForumHref('https://sehuatang.org/forum-103-1.html'), false, '高清中文字幕 video board stays visible');
+    assert.equal(api.isSubtitleForumHref('https://sehuatang.org/forum.php?mod=forumdisplay&fid=103'), false);
+    assert.equal(api.isSubtitleForumHref(''), false);
 
     const authorLink = { textContent: ' 82h8oeddq ', getAttribute: name => name === 'href' ? 'space-uid-560813.html' : null };
     const metaParagraph = { querySelectorAll: sel => sel === 'a[href*="space-uid-"]' ? [authorLink] : [] };
