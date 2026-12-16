@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.3.0
+// @version      2.4.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -211,10 +211,11 @@
             return ' ';
         }));
         const fc2 = cleaned.match(/^FC2[-_ ]*PPV[-_ ]*(\d{2,10})(?![A-Za-z0-9])/i);
-        const coded = fc2 ? null : cleaned.match(/^([A-Z]{2,10})[-_ ]?(\d{2,5})(?![A-Za-z0-9])/i);
-        const matched = fc2 || coded;
+        const mgsNum = fc2 ? null : cleaned.match(/^(\d{2,3}[A-Z]{2,8})[-_ ](\d{2,5})(?![A-Za-z0-9])/i);
+        const coded = (fc2 || mgsNum) ? null : cleaned.match(/^([A-Z]{2,10})[-_ ]?(\d{2,5})(?![A-Za-z0-9])/i);
+        const matched = fc2 || mgsNum || coded;
         return {
-            code: fc2 ? 'FC2PPV-' + fc2[1] : coded ? coded[1].toUpperCase() + '-' + coded[2] : '',
+            code: fc2 ? 'FC2PPV-' + fc2[1] : mgsNum ? mgsNum[1].toUpperCase() + '-' + mgsNum[2] : coded ? coded[1].toUpperCase() + '-' + coded[2] : '',
             tags: tags,
             title: matched ? normalizeText(cleaned.slice(matched[0].length)) : cleaned,
             originalTitle: originalTitle
@@ -800,7 +801,7 @@
         cleanupTasks.splice(0).forEach(function (cleanup) { cleanup(); });
         document.documentElement.classList.remove('sth-loading', 'sth-ready', 'sth-thread-loading', 'sth-thread-ready', 'sth-results');
         ['sth-app', 'sth-thread-app', 'sth-app-style', 'sth-thread-style', 'sth-search-style',
-            'sth-results-style', 'sth-results-toolbar', 'sth-results-tagbar', 'sth-results-empty',
+            'sth-results-style', 'sth-results-toolbar', 'sth-results-catalog', 'sth-results-tagbar', 'sth-results-empty',
             'sth-lightbox', 'sth-debug-badge', 'sth-debug-style'].forEach(function (id) {
             const node = document.getElementById(id);
             if (node) node.remove();
@@ -1294,11 +1295,12 @@
     }
 
     function normalizeListPrefs(raw) {
-        const prefs = { sortMode: 'views', hideVisited: false, hideOwned: false };
+        const prefs = { sortMode: 'views', hideVisited: false, hideOwned: false, hideNonSolo: false };
         if (!raw || typeof raw !== 'object') return prefs;
         prefs.sortMode = raw.sortMode === 'default' ? 'default' : 'views';
         prefs.hideVisited = !!raw.hideVisited;
         prefs.hideOwned = !!raw.hideOwned;
+        prefs.hideNonSolo = !!raw.hideNonSolo;
         return prefs;
     }
 
@@ -1308,7 +1310,7 @@
             if (typeof raw === 'string') raw = JSON.parse(raw);
             return normalizeListPrefs(raw);
         } catch (error) {
-            return { sortMode: 'views', hideVisited: false, hideOwned: false };
+            return { sortMode: 'views', hideVisited: false, hideOwned: false, hideNonSolo: false };
         }
     }
 
@@ -1326,15 +1328,33 @@
         '.sth-tag-local { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
         '.sth-tag-local-owned { background: rgba(56, 189, 152, 0.22); color: #bdfbe7; border: 1px solid rgba(103, 228, 192, 0.48); }',
         '.sth-tag-local-upgrade { background: rgba(255, 190, 118, 0.24); color: #ffe3bf; border: 1px solid rgba(255, 190, 118, 0.62); }',
+        '.sth-tag-local-wanted { background: rgba(235, 87, 114, 0.24); color: #ffd9e0; border: 1px solid rgba(255, 125, 148, 0.66); }',
         '.sth-tag-local-missing { background: rgba(143, 161, 191, 0.14); color: #a9bbd8; border: 1px solid rgba(143, 161, 191, 0.3); }',
         '.sth-tag-local-ignored { background: rgba(100, 116, 139, 0.18); color: #8c9db5; border: 1px solid rgba(100, 116, 139, 0.35); }',
+        '.sth-tag-local-type { background: rgba(199, 146, 255, 0.2); color: #e9d5ff; border: 1px solid rgba(199, 146, 255, 0.45); font-weight: 700; }',
+        '.sth-tag-local-catalog { background: rgba(124, 199, 255, 0.16); color: #cdeaff; border: 1px solid rgba(124, 199, 255, 0.36); font-weight: 700; }',
         '.sth-local-slot { display: inline; }',
         '.sth-local-link { color: #7cc7ff; text-decoration: none; }',
         '.sth-local-link:hover { text-decoration: underline; }',
         '.sth-local-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; border-radius: 16px; border: 1px solid rgba(120, 147, 196, 0.22); background: rgba(255, 255, 255, 0.03); font-size: 13px; color: #dce7fb; }',
         '.sth-local-banner.is-owned { border-color: rgba(103, 228, 192, 0.45); background: rgba(56, 189, 152, 0.08); }',
         '.sth-local-banner.is-upgrade { border-color: rgba(255, 190, 118, 0.55); background: rgba(255, 190, 118, 0.09); }',
-        '.sth-local-banner-files { color: #9cacbf; font-size: 12px; margin-top: 4px; word-break: break-all; }'
+        '.sth-local-banner.is-wanted { border-color: rgba(255, 125, 148, 0.55); background: rgba(235, 87, 114, 0.09); }',
+        '.sth-local-banner-files { color: #9cacbf; font-size: 12px; margin-top: 4px; word-break: break-all; }',
+        '.sth-local-banner-cat { color: #c7dcf8; font-size: 12px; margin-top: 5px; }',
+        '#sth-results-catalog { margin: 0 0 18px; padding: 14px 18px; border: 1px solid rgba(124, 199, 255, 0.34); border-radius: 20px; background: linear-gradient(145deg, rgba(16, 28, 46, 0.94), rgba(10, 16, 28, 0.9)); display: grid; gap: 12px; }',
+        '.sth-cat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }',
+        '.sth-cat-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #c7d6ee; }',
+        '.sth-cat-title { font-weight: 800; color: #f4f8ff; }',
+        '.sth-cat-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
+        '.sth-cat-miss-list { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 10px; border-top: 1px solid rgba(120, 147, 196, 0.16); max-height: 220px; overflow: auto; }',
+        '.sth-cat-miss-chip { display: inline-flex; align-items: stretch; border-radius: 999px; border: 1px solid rgba(255, 125, 148, 0.42); background: rgba(235, 87, 114, 0.14); overflow: hidden; }',
+        '.sth-cat-miss-main, .sth-cat-miss-x { display: inline-flex; align-items: center; gap: 5px; margin: 0; border: 0; background: transparent; color: #ffe3e8; font: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; }',
+        '.sth-cat-miss-main { padding: 4px 8px 4px 10px; font-weight: 700; }',
+        '.sth-cat-miss-main:hover { background: rgba(255, 255, 255, 0.08); }',
+        '.sth-cat-miss-meta { color: #f7b8c4; font-size: 11px; font-weight: 600; }',
+        '.sth-cat-miss-x { padding: 4px 8px 4px 6px; border-left: 1px solid rgba(255, 125, 148, 0.26); color: #f3a8b6; font-weight: 800; }',
+        '.sth-cat-miss-x:hover { background: rgba(255, 125, 148, 0.3); color: #fff; }'
     ].join('');
 
     function normalizeLocalLibConfig(raw) {
@@ -1378,10 +1398,28 @@
         return num.toFixed(idx >= 3 ? 2 : 1) + ' ' + units[idx];
     }
 
+    function formatCatalogMetaLine(cat) {
+        if (!cat) return '';
+        const parts = [];
+        if (cat.catalogName) parts.push(cat.catalogName);
+        if (cat.workTypeLabel) parts.push(cat.workTypeLabel);
+        if (cat.releaseDate) parts.push('发售 ' + cat.releaseDate);
+        if (cat.durationMin) parts.push(cat.durationMin + ' 分钟');
+        if (typeof cat.rating === 'number') parts.push('★ ' + cat.rating.toFixed(1) + (cat.reviewCount ? ' (' + cat.reviewCount + '评)' : ''));
+        if (cat.wishCount) parts.push('心愿 ' + cat.wishCount);
+        if (cat.series) parts.push('系列：' + cat.series);
+        return parts.join(' · ');
+    }
+
     function formatLocalLibTooltip(match) {
         if (!match) return '';
         const lines = [];
         if (match.reason) lines.push(match.reason);
+        if (match.catalog) {
+            const metaLine = formatCatalogMetaLine(match.catalog);
+            if (metaLine) lines.push('官方目录：' + metaLine);
+            if (match.catalog.title) lines.push('原题：' + match.catalog.title);
+        }
         if (Array.isArray(match.entries) && match.entries.length) {
             match.entries.forEach(function (entry) {
                 const bits = [entry.editionLabel || '', entry.resolution || '', formatLocalBytes(entry.sizeBytes)].filter(Boolean);
@@ -1393,18 +1431,81 @@
 
     function renderLocalStatusBadge(match) {
         if (!match || !match.status || !match.badge) return '';
-        const status = match.status === 'owned' || match.status === 'upgrade' || match.status === 'ignored'
-            ? match.status
-            : 'missing';
+        const cat = match.catalog || null;
+        const isWantedSolo = match.status === 'missing' && !!cat && cat.workType === 'solo';
+        const status = isWantedSolo
+            ? 'wanted'
+            : (match.status === 'owned' || match.status === 'upgrade' || match.status === 'ignored' ? match.status : 'missing');
         const tooltip = formatLocalLibTooltip(match);
-        return '<span class="sth-tag-local sth-tag-local-' + status + '"' +
+        const parts = [];
+        parts.push('<span class="sth-tag-local sth-tag-local-' + status + '"' +
             (tooltip ? ' title="' + escapeHtml(tooltip) + '"' : '') + '>' +
-            escapeHtml(match.badge) + '</span>';
+            escapeHtml(match.badge) + '</span>');
+        if (cat) {
+            if (cat.workType && cat.workType !== 'solo' && cat.workTypeLabel) {
+                parts.push('<span class="sth-tag-local sth-tag-local-type"' +
+                    (tooltip ? ' title="' + escapeHtml(tooltip) + '"' : '') + '>' +
+                    escapeHtml(cat.workTypeLabel) + '</span>');
+            }
+            const catPillText = [
+                cat.catalogName || '',
+                typeof cat.rating === 'number' ? ('★' + cat.rating.toFixed(1)) : ''
+            ].filter(Boolean).join(' ');
+            if (catPillText) {
+                parts.push('<span class="sth-tag-local sth-tag-local-catalog"' +
+                    (tooltip ? ' title="' + escapeHtml(tooltip) + '"' : '') + '>' +
+                    escapeHtml(catPillText) + '</span>');
+            }
+        }
+        return parts.join('');
     }
 
-    function shouldHideByLocalStatus(match, hideOwned) {
-        if (!hideOwned || !match) return false;
-        return match.status === 'owned' || match.status === 'ignored';
+    function shouldHideByLocalStatus(match, hideOwned, hideNonSolo) {
+        if (!match) return false;
+        if (hideOwned && (match.status === 'owned' || match.status === 'ignored')) return true;
+        if (hideNonSolo && match.catalog && (match.catalog.workType === 'compilation' || match.catalog.workType === 'vr')) return true;
+        return false;
+    }
+
+    function renderMatchedCatalogPanel(matchedCatalog, expanded, localLibUrl) {
+        if (!matchedCatalog || !matchedCatalog.summary) return '';
+        const s = matchedCatalog.summary;
+        const missing = Array.isArray(matchedCatalog.missingSolo) ? matchedCatalog.missingSolo : [];
+        const chipsHtml = expanded && missing.length
+            ? '<div class="sth-cat-miss-list">' + missing.map(function (w) {
+                const tip = [
+                    '点击填入搜索框',
+                    w.effectiveDate || '',
+                    typeof w.rating === 'number' ? ('★' + w.rating.toFixed(1)) : '',
+                    w.durationMin ? (w.durationMin + '分钟') : '',
+                    w.title || ''
+                ].filter(Boolean).join(' · ');
+                const meta = typeof w.rating === 'number' ? ('★' + w.rating.toFixed(1)) : (w.effectiveDate || '');
+                return '<span class="sth-cat-miss-chip">' +
+                    '<button type="button" class="sth-cat-miss-main" data-catalog-fill-code="' + escapeHtml(w.code) + '" title="' + escapeHtml(tip) + '">' +
+                    escapeHtml(w.code) +
+                    (meta ? '<span class="sth-cat-miss-meta">' + escapeHtml(meta) + '</span>' : '') +
+                    '</button>' +
+                    '<button type="button" class="sth-cat-miss-x" data-catalog-ignore="' + escapeHtml(w.code) + '" title="标记忽略 ' + escapeHtml(w.code) + '" aria-label="忽略 ' + escapeHtml(w.code) + '">×</button>' +
+                    '</span>';
+            }).join('') + '</div>'
+            : '';
+        const toggleBtn = missing.length
+            ? '<button type="button" class="sth-tag-action" data-catalog-toggle="1">' +
+                (expanded ? '收起缺失清单' : '展开缺失单体 (' + missing.length + ')') + '</button>'
+            : '';
+        const panelLink = localLibUrl
+            ? '<a class="sth-tag-action" href="' + escapeHtml(localLibUrl) + '" target="_blank" rel="noreferrer" style="text-decoration:none">打开目录面板</a>'
+            : '';
+        return '<div class="sth-cat-head">' +
+            '<div class="sth-cat-meta">' +
+            '<span class="sth-cat-title">追更目录：' + escapeHtml(s.name) + '</span>' +
+            '<span class="sth-tag-local sth-tag-local-owned">单体已收 ' + s.soloOwned + ' / ' + s.soloTotal + '</span>' +
+            '<span class="sth-tag-local ' + (missing.length ? 'sth-tag-local-wanted' : 'sth-tag-local-owned') + '">缺失 ' + missing.length + '</span>' +
+            '<span>合集 ' + (s.compilationCount || 0) + ' · 共演 ' + (s.collabCount || 0) + ' · VR ' + (s.vrCount || 0) + '</span>' +
+            '</div>' +
+            '<div class="sth-cat-actions">' + toggleBtn + panelLink + '</div>' +
+            '</div>' + chipsHtml;
     }
 
     function localLibRequest(method, path, body, config) {
@@ -1451,7 +1552,7 @@
         return Promise.resolve(null);
     }
 
-    function lookupLocalLibrary(items, config) {
+    function lookupLocalLibrary(items, config, query) {
         const valid = (items || []).filter(function (item) { return item && item.code; }).map(function (item) {
             return {
                 code: item.code,
@@ -1460,8 +1561,9 @@
                 title: item.title || ''
             };
         });
-        if (!valid.length) return Promise.resolve(null);
-        return localLibRequest('POST', '/api/v1/lookup', { items: valid }, config);
+        const trimmedQuery = normalizeText(query || '');
+        if (!valid.length && !trimmedQuery) return Promise.resolve(null);
+        return localLibRequest('POST', '/api/v1/lookup', { query: trimmedQuery, items: valid }, config);
     }
 
     function setLocalCodeIgnored(code, ignored, config) {
@@ -1673,9 +1775,13 @@
         let localTagState = { include: [], mode: 'any' };
         let lastTagbarHtml = '';
         const localLibConfig = readLocalLibConfig();
-        let hideOwned = localLibConfig.enabled && !!readListPrefs().hideOwned;
+        const initialPrefs = readListPrefs();
+        let hideOwned = localLibConfig.enabled && !!initialPrefs.hideOwned;
+        let hideNonSolo = localLibConfig.enabled && !!initialPrefs.hideNonSolo;
         let localMatches = {};
         let localMeta = null;
+        let matchedCatalog = null;
+        let catalogExpanded = false;
         function getEffectiveTagFilters() {
             return buildSearchEffectiveTagFilters(savedTagFilters, localTagState.include, localTagState.mode);
         }
@@ -1789,12 +1895,19 @@
         const hideOwnedBtn = document.createElement('button');
         hideOwnedBtn.type = 'button';
         hideOwnedBtn.hidden = !(localLibConfig.enabled && localLibConfig.url);
+        const hideNonSoloBtn = document.createElement('button');
+        hideNonSoloBtn.type = 'button';
+        hideNonSoloBtn.hidden = !(localLibConfig.enabled && localLibConfig.url);
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toolbarActions.appendChild(hideOwnedBtn);
+        toolbarActions.appendChild(hideNonSoloBtn);
         toolbarActions.appendChild(toggle);
         toolbar.appendChild(summary);
         toolbar.appendChild(toolbarActions);
+        const catalogPanel = document.createElement('div');
+        catalogPanel.id = 'sth-results-catalog';
+        catalogPanel.hidden = true;
         const tagbar = document.createElement('div');
         tagbar.id = 'sth-results-tagbar';
         const empty = document.createElement('div');
@@ -1802,14 +1915,21 @@
         const anchor = rows.length ? rows[0].parentNode : content.querySelector('h2');
         if (!anchor) return;
         anchor.parentNode.insertBefore(toolbar, anchor);
+        anchor.parentNode.insertBefore(catalogPanel, anchor);
         anchor.parentNode.insertBefore(tagbar, anchor);
         anchor.parentNode.insertBefore(empty, anchor);
+        function renderCatalogBanner() {
+            const html = renderMatchedCatalogPanel(matchedCatalog, catalogExpanded, localLibConfig.url);
+            catalogPanel.innerHTML = html;
+            catalogPanel.hidden = !html;
+        }
         function updateResults() {
             const effectiveFilters = getEffectiveTagFilters();
             const includeSet = new Set(effectiveFilters.include.map(normalizeTagKey));
             let count = 0;
             let privateCount = 0;
             let hiddenOwnedCount = 0;
+            let hiddenNonSoloCount = 0;
             let otherForumOfficialCount = 0;
             const scopedItems = [];
             rowData.forEach(function (entry, index) {
@@ -1834,9 +1954,11 @@
                 if (official && forumMatched) scopedItems.push(entry);
                 else if (official && !forumMatched) otherForumOfficialCount += 1;
                 const localMatch = entry.code ? localMatches[entry.code] : null;
-                const hiddenByOwned = localLibConfig.enabled && shouldHideByLocalStatus(localMatch, hideOwned);
+                const hiddenByOwned = localLibConfig.enabled && shouldHideByLocalStatus(localMatch, hideOwned, false);
+                const hiddenByNonSolo = localLibConfig.enabled && !hiddenByOwned && shouldHideByLocalStatus(localMatch, false, hideNonSolo);
                 if (official && forumMatched && hiddenByOwned) hiddenOwnedCount += 1;
-                const visible = official && forumMatched && !hiddenByOwned && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
+                if (official && forumMatched && hiddenByNonSolo) hiddenNonSoloCount += 1;
+                const visible = official && forumMatched && !hiddenByOwned && !hiddenByNonSolo && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
                 if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
                 else entry.row.setAttribute('data-sth-filtered', '1');
             });
@@ -1855,6 +1977,7 @@
                 restoreInputDraft(tagbar, '[data-block-kw-input]', kwDraft);
             }
             tagbar.hidden = !tagbarHtml;
+            renderCatalogBanner();
             const hasTagFilter = hasActiveTagFilters(effectiveFilters);
             const localSummary = localLibConfig.enabled && localLibConfig.url
                 ? (localMeta && localMeta.error
@@ -1863,12 +1986,16 @@
                 : '';
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
                 (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') +
-                (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') + ' · ' +
+                (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') +
+                (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : '') + ' · ' +
                 (showAll ? '全部版块' : '高清中文字幕（含无码高清） / 亚洲有码原创') +
                 (hasTagFilter ? ' · 已启用标签筛选' : '') + localSummary;
             hideOwnedBtn.textContent = hideOwned ? '显示已入库' : '隐藏已入库';
             hideOwnedBtn.className = hideOwned ? 'is-subtle-active' : '';
             hideOwnedBtn.setAttribute('aria-pressed', String(hideOwned));
+            hideNonSoloBtn.textContent = hideNonSolo ? '显示合集/VR' : '隐藏合集/VR';
+            hideNonSoloBtn.className = hideNonSolo ? 'is-subtle-active' : '';
+            hideNonSoloBtn.setAttribute('aria-pressed', String(hideNonSolo));
             toggle.textContent = showAll ? '仅显示筛选版块' : '显示全部版块';
             toggle.setAttribute('aria-pressed', String(showAll));
             if (count === 0) {
@@ -1883,6 +2010,9 @@
                         : '',
                     hiddenOwnedCount > 0
                         ? '<button type="button" class="sth-tag-action" data-empty-action="show-owned">显示已入库 (' + hiddenOwnedCount + ')</button>'
+                        : '',
+                    hiddenNonSoloCount > 0
+                        ? '<button type="button" class="sth-tag-action" data-empty-action="show-non-solo">显示合集/VR (' + hiddenNonSoloCount + ')</button>'
                         : '',
                     hasTagFilter
                         ? '<button type="button" class="sth-tag-action sth-tag-clear" data-empty-action="clear-tags">清空标签与屏蔽</button>'
@@ -1930,14 +2060,56 @@
             } else if (action === 'show-owned') {
                 hideOwned = false;
                 updateResults();
+            } else if (action === 'show-non-solo') {
+                hideNonSolo = false;
+                updateResults();
             } else if (action === 'clear-tags') {
                 handleTagAction('', 'clear');
+            }
+        });
+        catalogPanel.addEventListener('click', function (event) {
+            if (event.target.closest('[data-catalog-toggle]')) {
+                catalogExpanded = !catalogExpanded;
+                renderCatalogBanner();
+                return;
+            }
+            const fillBtn = event.target.closest('[data-catalog-fill-code]');
+            if (fillBtn) {
+                const code = fillBtn.getAttribute('data-catalog-fill-code') || '';
+                if (code && input) {
+                    input.value = code;
+                    if (typeof input.focus === 'function') input.focus();
+                    if (typeof input.select === 'function') input.select();
+                }
+                return;
+            }
+            const ignoreBtn = event.target.closest('[data-catalog-ignore]');
+            if (ignoreBtn) {
+                const code = ignoreBtn.getAttribute('data-catalog-ignore') || '';
+                if (!code) return;
+                setLocalCodeIgnored(code, true, localLibConfig).then(function () {
+                    if (appStopped || !matchedCatalog) return;
+                    matchedCatalog.missingSolo = (matchedCatalog.missingSolo || []).filter(function (w) { return w.code !== code; });
+                    if (matchedCatalog.summary) {
+                        matchedCatalog.summary.soloMissing = matchedCatalog.missingSolo.length;
+                    }
+                    if (localMatches[code]) {
+                        localMatches[code] = Object.assign({}, localMatches[code], { status: 'ignored', badge: '已忽略', ignored: true });
+                    }
+                    updateResults();
+                });
             }
         });
         hideOwnedBtn.addEventListener('click', function () {
             hideOwned = !hideOwned;
             const prefs = readListPrefs();
-            saveListPrefs({ sortMode: prefs.sortMode, hideVisited: prefs.hideVisited, hideOwned: hideOwned });
+            saveListPrefs({ sortMode: prefs.sortMode, hideVisited: prefs.hideVisited, hideOwned: hideOwned, hideNonSolo: hideNonSolo });
+            updateResults();
+        });
+        hideNonSoloBtn.addEventListener('click', function () {
+            hideNonSolo = !hideNonSolo;
+            const prefs = readListPrefs();
+            saveListPrefs({ sortMode: prefs.sortMode, hideVisited: prefs.hideVisited, hideOwned: hideOwned, hideNonSolo: hideNonSolo });
             updateResults();
         });
         toggle.addEventListener('click', function () { showAll = !showAll; updateResults(); });
@@ -1951,12 +2123,14 @@
         });
         updateResults();
         if (localLibConfig.enabled && localLibConfig.url) {
+            const searchQueryText = normalizeText(input ? input.value : '');
             lookupLocalLibrary(rowData.map(function (entry) {
                 return { code: entry.code, tags: entry.tags, title: entry.titleText };
-            }), localLibConfig).then(function (resp) {
+            }), localLibConfig, searchQueryText).then(function (resp) {
                 if (appStopped) return;
                 if (resp && resp.results) {
                     localMatches = resp.results;
+                    matchedCatalog = resp.matchedCatalog || null;
                     localMeta = { totalVideos: resp.totalVideos || 0, totalCodes: resp.totalCodes || 0 };
                 } else {
                     localMeta = { error: true };
@@ -2486,9 +2660,14 @@
                             if (appStopped || !localBanner || !resp || !resp.results) return;
                             const match = resp.results[title.code];
                             if (!match) return;
-                            const cls = match.status === 'owned' ? ' is-owned' : (match.status === 'upgrade' ? ' is-upgrade' : '');
+                            const isWanted = match.status === 'missing' && match.catalog && match.catalog.workType === 'solo';
+                            const cls = match.status === 'owned' ? ' is-owned' : (match.status === 'upgrade' ? ' is-upgrade' : (isWanted ? ' is-wanted' : ''));
+                            const catalogMetaLine = match.catalog ? formatCatalogMetaLine(match.catalog) : '';
+                            const catalogHtml = catalogMetaLine
+                                ? '<div class="sth-local-banner-cat">官方目录：' + escapeHtml(catalogMetaLine) + '</div>'
+                                : '';
                             const filesHtml = Array.isArray(match.entries) && match.entries.length
-                                ? '<div class="sth-local-banner-files">' + match.entries.map(function (entry) {
+                                ? '<div class="sth-local-banner-files">本地文件：' + match.entries.map(function (entry) {
                                     const bits = [entry.editionLabel || '', entry.resolution || '', formatLocalBytes(entry.sizeBytes)].filter(Boolean);
                                     return escapeHtml((entry.relPath || entry.fileName || '') + (bits.length ? '（' + bits.join(' · ') + '）' : ''));
                                 }).join('<br>') + '</div>'
@@ -2498,9 +2677,12 @@
                                 : (match.status === 'ignored'
                                     ? '<button type="button" class="sth-copy" data-local-ignore="0">取消忽略</button>'
                                     : '');
+                            const officialLink = match.catalog && match.catalog.url
+                                ? '<a class="sth-copy" href="' + escapeHtml(match.catalog.url) + '" target="_blank" rel="noreferrer">官网详情</a>'
+                                : '';
                             localBanner.className = 'sth-local-banner' + cls;
-                            localBanner.innerHTML = '<div><div>' + renderLocalStatusBadge(match) + '<span>' + escapeHtml(match.reason || '') + '</span></div>' + filesHtml + '</div>' +
-                                '<div class="sth-magnet-actions">' + ignoreBtn +
+                            localBanner.innerHTML = '<div><div>' + renderLocalStatusBadge(match) + '<span>' + escapeHtml(match.reason || '') + '</span></div>' + catalogHtml + filesHtml + '</div>' +
+                                '<div class="sth-magnet-actions">' + ignoreBtn + officialLink +
                                 '<a class="sth-copy" href="' + escapeHtml(localLibConfig.url) + '" target="_blank" rel="noreferrer">打开本地库</a></div>';
                             localBanner.hidden = false;
                             const btn = localBanner.querySelector('[data-local-ignore]');
@@ -2872,8 +3054,8 @@
                 if (clearAll) {
                     state.searchText = '';
                     state.tagFilters = saveTagFilters({ include: [], exclude: [], blockedKeywords: [], mode: 'any' });
-                    if (state.listPrefs.hideVisited || state.listPrefs.hideOwned) {
-                        state.listPrefs = saveListPrefs({ sortMode: state.listPrefs.sortMode, hideVisited: false, hideOwned: false });
+                    if (state.listPrefs.hideVisited || state.listPrefs.hideOwned || state.listPrefs.hideNonSolo) {
+                        state.listPrefs = saveListPrefs({ sortMode: state.listPrefs.sortMode, hideVisited: false, hideOwned: false, hideNonSolo: false });
                     }
                     renderApp(true);
                     return;
@@ -2885,21 +3067,32 @@
                         state.listPrefs = saveListPrefs({
                             sortMode: state.listPrefs.sortMode === 'views' ? 'default' : 'views',
                             hideVisited: state.listPrefs.hideVisited,
-                            hideOwned: state.listPrefs.hideOwned
+                            hideOwned: state.listPrefs.hideOwned,
+                            hideNonSolo: state.listPrefs.hideNonSolo
                         });
                         renderApp(true);
                     } else if (pref === 'hide-visited') {
                         state.listPrefs = saveListPrefs({
                             sortMode: state.listPrefs.sortMode,
                             hideVisited: !state.listPrefs.hideVisited,
-                            hideOwned: state.listPrefs.hideOwned
+                            hideOwned: state.listPrefs.hideOwned,
+                            hideNonSolo: state.listPrefs.hideNonSolo
                         });
                         renderApp(true);
                     } else if (pref === 'hide-owned') {
                         state.listPrefs = saveListPrefs({
                             sortMode: state.listPrefs.sortMode,
                             hideVisited: state.listPrefs.hideVisited,
-                            hideOwned: !state.listPrefs.hideOwned
+                            hideOwned: !state.listPrefs.hideOwned,
+                            hideNonSolo: state.listPrefs.hideNonSolo
+                        });
+                        renderApp(true);
+                    } else if (pref === 'hide-non-solo') {
+                        state.listPrefs = saveListPrefs({
+                            sortMode: state.listPrefs.sortMode,
+                            hideVisited: state.listPrefs.hideVisited,
+                            hideOwned: state.listPrefs.hideOwned,
+                            hideNonSolo: !state.listPrefs.hideNonSolo
                         });
                         renderApp(true);
                     }
@@ -3315,10 +3508,16 @@
                 const privateCount = items.length - officialItems.length;
                 const localEnabled = state.localLib.enabled && !!state.localLib.url;
                 let hiddenOwnedCount = 0;
+                let hiddenNonSoloCount = 0;
                 const tagFilteredItems = officialItems.filter(function (item) {
                     if (state.listPrefs.hideVisited && item.threadId && state.visitedSet.has(item.threadId)) return false;
-                    if (localEnabled && shouldHideByLocalStatus(item.code ? state.localMatches[item.code] : null, state.listPrefs.hideOwned)) {
+                    const match = item.code ? state.localMatches[item.code] : null;
+                    if (localEnabled && shouldHideByLocalStatus(match, state.listPrefs.hideOwned, false)) {
                         hiddenOwnedCount += 1;
+                        return false;
+                    }
+                    if (localEnabled && shouldHideByLocalStatus(match, false, state.listPrefs.hideNonSolo)) {
+                        hiddenNonSoloCount += 1;
                         return false;
                     }
                     return matchesTagFilters(item.tags, state.tagFilters, item.originalTitle);
@@ -3333,7 +3532,7 @@
                     keywordItems: officialItems,
                     alwaysShowKeywordInput: true
                 });
-                const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited || (localEnabled && state.listPrefs.hideOwned);
+                const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited || (localEnabled && (state.listPrefs.hideOwned || state.listPrefs.hideNonSolo));
                 const emptyMessage = officialItems.length
                     ? '当前筛选下没有匹配的帖子' + (privateCount ? '（另有 ' + privateCount + ' 条私人发布已屏蔽）' : '')
                     : (privateCount ? '本页帖子均来自私人用户，已全部屏蔽（' + privateCount + ' 条）' : '当前筛选下没有匹配的帖子');
@@ -3349,14 +3548,16 @@
                 const kwDraft = captureInputDraft(shell, '[data-block-kw-input]');
                 const sortLabel = state.listPrefs.sortMode === 'views' ? '排序：按热度' : '排序：按原序';
                 const hideOwnedButton = localEnabled
-                    ? '<button type="button" class="sth-filter' + (state.listPrefs.hideOwned ? ' is-subtle-active' : '') + '" data-list-pref="hide-owned" aria-pressed="' + (state.listPrefs.hideOwned ? 'true' : 'false') + '">隐藏已入库</button>'
+                    ? '<button type="button" class="sth-filter' + (state.listPrefs.hideOwned ? ' is-subtle-active' : '') + '" data-list-pref="hide-owned" aria-pressed="' + (state.listPrefs.hideOwned ? 'true' : 'false') + '">隐藏已入库</button>' +
+                      '<button type="button" class="sth-filter' + (state.listPrefs.hideNonSolo ? ' is-subtle-active' : '') + '" data-list-pref="hide-non-solo" aria-pressed="' + (state.listPrefs.hideNonSolo ? 'true' : 'false') + '">隐藏合集/VR</button>'
                     : '';
                 const localFooterHtml = localEnabled
                     ? (state.localMeta && state.localMeta.error
                         ? ' · 本地库未连接'
                         : ' · <a class="sth-local-link" href="' + escapeHtml(state.localLib.url) + '" target="_blank" rel="noreferrer">本地库' +
                             (state.localMeta ? ' (' + state.localMeta.totalVideos + ' 部)' : '连接中') + '</a>' +
-                            (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : ''))
+                            (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') +
+                            (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : ''))
                     : '';
 
                 shell.innerHTML = [
@@ -3571,8 +3772,10 @@
             readLocalLibConfig: readLocalLibConfig,
             saveLocalLibConfig: saveLocalLibConfig,
             formatLocalBytes: formatLocalBytes,
+            formatCatalogMetaLine: formatCatalogMetaLine,
             formatLocalLibTooltip: formatLocalLibTooltip,
             renderLocalStatusBadge: renderLocalStatusBadge,
+            renderMatchedCatalogPanel: renderMatchedCatalogPanel,
             shouldHideByLocalStatus: shouldHideByLocalStatus,
             mountSiteSearch: mountSiteSearch,
             isSearchRestrictedTime: isSearchRestrictedTime,

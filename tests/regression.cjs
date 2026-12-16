@@ -439,6 +439,8 @@ test('conservative title parsing preserves names, descriptions and deduplicated 
         ['[中文字幕] ABC-123 示例[修复版]', 'ABC-123', '示例'],
         ['FC2-PPV-1234567 【4K】示例', 'FC2PPV-1234567', '示例'],
         ['fc2 ppv 1234567 示例', 'FC2PPV-1234567', '示例'],
+        ['502SEI-009 示例讲座', '502SEI-009', '示例讲座'],
+        ['300MAAN-1234 示例', '300MAAN-1234', '示例'],
         ['Studio.26.08.26.Jane.Doe.Sample.Title 示例', '', 'Studio.26.08.26.Jane.Doe.Sample.Title 示例'],
         ['[珍藏版]无番号标题[中文字幕]', '', '无番号标题'],
         ['ABC-123456 示例', '', 'ABC-123456 示例'],
@@ -616,8 +618,8 @@ test('visited thread tracking, thread ID parsing, view formatting and list prefs
     assert.equal(visited.has('1002'), true);
     assert.equal(visited.size, 2);
 
-    api.saveListPrefs({ sortMode: 'default', hideVisited: true, hideOwned: true });
-    assert.deepEqual({ ...api.readListPrefs() }, { sortMode: 'default', hideVisited: true, hideOwned: true });
+    api.saveListPrefs({ sortMode: 'default', hideVisited: true, hideOwned: true, hideNonSolo: true });
+    assert.deepEqual({ ...api.readListPrefs() }, { sortMode: 'default', hideVisited: true, hideOwned: true, hideNonSolo: true });
 });
 
 test('official maintainer identity parsing and author classification', () => {
@@ -767,7 +769,38 @@ test('local library config normalization, badge rendering, tooltip, and hideOwne
     assert.match(badgeHtml, />可升 4K</);
     assert.match(badgeHtml, /5\.00 GB/);
     assert.equal(api.shouldHideByLocalStatus(upgradeMatch, true), false, 'upgrade releases stay visible when hiding owned');
-    assert.equal(api.shouldHideByLocalStatus({ status: 'owned', badge: '已入库' }, true), true);
-    assert.equal(api.shouldHideByLocalStatus({ status: 'ignored', badge: '已忽略' }, true), true);
-    assert.equal(api.shouldHideByLocalStatus({ status: 'missing', badge: '未入库' }, true), false);
+    assert.equal(api.shouldHideByLocalStatus({ status: 'owned', badge: '已入库' }, true, false), true);
+    assert.equal(api.shouldHideByLocalStatus({ status: 'ignored', badge: '已忽略' }, true, false), true);
+    assert.equal(api.shouldHideByLocalStatus({ status: 'missing', badge: '未入库' }, true, false), false);
+
+    // Catalog enrichment: wanted solo highlight, compilation/VR pill & filter, and matchedCatalog panel
+    const wantedSolo = {
+        status: 'missing',
+        badge: '追更缺失',
+        reason: '在追更目录「凉森玲梦」中为未入库单体作品',
+        catalog: { catalogName: '凉森玲梦', workType: 'solo', workTypeLabel: '单体', releaseDate: '2026-12-04', durationMin: 135, rating: 4.6, reviewCount: 17, wishCount: 2635, title: '新作' }
+    };
+    const wantedHtml = api.renderLocalStatusBadge(wantedSolo);
+    assert.match(wantedHtml, /sth-tag-local-wanted/);
+    assert.match(wantedHtml, />追更缺失</);
+    assert.match(wantedHtml, /凉森玲梦 ★4\.6/);
+    assert.equal(api.shouldHideByLocalStatus(wantedSolo, true, true), false, 'wanted solo stays visible under both hideOwned and hideNonSolo');
+
+    const bestComp = {
+        status: 'missing',
+        badge: '未入库',
+        catalog: { catalogName: '凉森玲梦', workType: 'compilation', workTypeLabel: '合集/BEST', durationMin: 480 }
+    };
+    const compHtml = api.renderLocalStatusBadge(bestComp);
+    assert.match(compHtml, /sth-tag-local-type[^>]*>合集\/BEST</);
+    assert.equal(api.shouldHideByLocalStatus(bestComp, false, true), true, 'compilation hidden when hideNonSolo is active');
+
+    const panelHtml = api.renderMatchedCatalogPanel({
+        summary: { name: '凉森玲梦', soloOwned: 36, soloTotal: 90, compilationCount: 54, collabCount: 3, vrCount: 5 },
+        missingSolo: [{ code: 'ABF-403', effectiveDate: '2026-12-04', rating: 4.6, durationMin: 135, title: '新作' }]
+    }, true, 'http://192.168.1.10:8765');
+    assert.match(panelHtml, /追更目录：凉森玲梦/);
+    assert.match(panelHtml, /单体已收 36 \/ 90/);
+    assert.match(panelHtml, /data-catalog-fill-code="ABF-403"/);
+    assert.match(panelHtml, /data-catalog-ignore="ABF-403"/);
 });
