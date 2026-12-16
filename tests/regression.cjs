@@ -861,23 +861,23 @@ test('pending #sth_q auto-search runs on empty Discuz search home page without h
     assert.equal(clicked, 1);
 });
 
-test('downloading/unsorted badges and pushMagnetToXunlei request handling', async () => {
+test('downloading/unsorted badges and pushMagnetToBT request handling', async () => {
     const calls = [];
     const { exports: api } = fixture('https://sehuatang.org/thread-123-1-1.html', {}, {
         GM_xmlhttpRequest(opts) {
             calls.push(opts);
             if (opts.data.includes('BAD')) {
-                opts.onload({ status: 502, responseText: JSON.stringify({ error: '迅雷链接校验未通过：invalid' }) });
+                opts.onload({ status: 502, responseText: JSON.stringify({ error: '推送 jav-qb 失败：invalid magnet' }) });
             } else {
                 opts.onload({
                     status: 200,
-                    responseText: JSON.stringify({ ok: true, device: { name: '电脑-B850MPOWER' }, check: { fileName: 'ABF-403-C' } })
+                    responseText: JSON.stringify({ ok: true, torrent: { name: 'ABF-403-C' } })
                 });
             }
         }
     });
 
-    const dlBadge = api.renderLocalStatusBadge({ status: 'missing', badge: '下载中', reason: '已投递迅雷下载队列' });
+    const dlBadge = api.renderLocalStatusBadge({ status: 'missing', badge: '下载中', reason: 'jav-qb 下载中' });
     assert.match(dlBadge, /sth-tag-local-downloading/);
     assert.match(dlBadge, /下载中/);
 
@@ -886,26 +886,26 @@ test('downloading/unsorted badges and pushMagnetToXunlei request handling', asyn
     assert.match(unsortedBadge, /待刮削/);
 
     const cfg = { enabled: true, url: 'http://10.0.0.10:8765', token: 'tok1' };
-    const okRes = await api.pushMagnetToXunlei({
+    const okRes = await api.pushMagnetToBT({
         code: 'ABF-403',
         magnet: 'magnet:?xt=urn:btih:1111111111111111111111111111111111111111',
         threadUrl: 'https://sehuatang.org/thread-123-1-1.html',
         threadTitle: '[ABF-403] 测试'
     }, cfg);
     assert.equal(okRes.ok, true);
-    assert.equal(okRes.data.device.name, '电脑-B850MPOWER');
+    assert.equal(okRes.data.torrent.name, 'ABF-403-C');
     assert.equal(calls[0].method, 'POST');
-    assert.equal(calls[0].url, 'http://10.0.0.10:8765/api/v1/xunlei/push');
-    assert.equal(calls[0].timeout, 45000);
+    assert.equal(calls[0].url, 'http://10.0.0.10:8765/api/v1/bt/push');
+    assert.equal(calls[0].timeout, 20000);
     assert.equal(calls[0].headers['X-API-Token'], 'tok1');
 
-    const failRes = await api.pushMagnetToXunlei({
+    const failRes = await api.pushMagnetToBT({
         code: 'ABF-403',
         magnet: 'magnet:?xt=urn:btih:BAD'
     }, cfg);
     assert.equal(failRes.ok, false);
     assert.equal(failRes.status, 502);
-    assert.match(failRes.error, /迅雷链接校验未通过/);
+    assert.match(failRes.error, /推送 jav-qb 失败/);
 });
 
 test('VR posts are detected by code, title, tag, board, and catalog without false positives', () => {
