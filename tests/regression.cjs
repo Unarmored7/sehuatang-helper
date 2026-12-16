@@ -803,4 +803,9 @@ test('local library config normalization, badge rendering, tooltip, and hideOwne
     assert.match(panelHtml, /单体已收 36 \/ 90/);
     assert.match(panelHtml, /data-catalog-fill-code="ABF-403"/);
     assert.match(panelHtml, /data-catalog-ignore="ABF-403"/);
+
+    assert.equal(api.extractPendingSearchQuery('#sth_q=ABF-403'), 'ABF-403');
+    assert.equal(api.extractPendingSearchQuery('#sth_q=%E5%87%89%E6%A3%AE%E7%8E%B2%E6%A2%A6'), '凉森玲梦');
+    assert.equal(api.extractPendingSearchQuery('#other=1&sth_q=502SEI-009'), '502SEI-009');
+    assert.equal(api.extractPendingSearchQuery(''), '');
 });

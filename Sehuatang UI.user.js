@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.4.0
+// @version      2.5.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -120,19 +120,7 @@
         GM_registerMenuCommand('Sehuatang UI: Debug Status = ' + (DEBUG ? 'ON' : 'OFF'), function () {});
         const currentLocalLib = readLocalLibConfig();
         GM_registerMenuCommand('Sehuatang UI: 本地库设置（' + (currentLocalLib.enabled && currentLocalLib.url ? currentLocalLib.url : '未启用') + '）', function () {
-            const cfg = readLocalLibConfig();
-            const nextUrl = window.prompt('输入本地媒体库服务地址（例如 http://192.168.1.10:8765，留空停用）：', cfg.url || '');
-            if (nextUrl === null) return;
-            const trimmed = normalizeText(nextUrl).replace(/\/+$/, '');
-            if (!trimmed) {
-                saveLocalLibConfig({ enabled: false, url: '', token: '' });
-                window.location.reload();
-                return;
-            }
-            const nextToken = window.prompt('输入 API Token（未设置请直接点确定留空）：', cfg.token || '');
-            if (nextToken === null) return;
-            saveLocalLibConfig({ enabled: true, url: trimmed, token: normalizeText(nextToken) });
-            window.location.reload();
+            promptLocalLibConfig();
         });
         if (currentLocalLib.enabled && currentLocalLib.url) {
             GM_registerMenuCommand('Sehuatang UI: 打开本地库管理面板', function () {
@@ -1342,6 +1330,9 @@
         '.sth-local-banner.is-wanted { border-color: rgba(255, 125, 148, 0.55); background: rgba(235, 87, 114, 0.09); }',
         '.sth-local-banner-files { color: #9cacbf; font-size: 12px; margin-top: 4px; word-break: break-all; }',
         '.sth-local-banner-cat { color: #c7dcf8; font-size: 12px; margin-top: 5px; }',
+        '#sth-thread-local[hidden], #sth-results-catalog[hidden], #sth-results-toolbar button[hidden] { display: none !important; }',
+        '.sth-local-btn-ok { border-color: rgba(103, 228, 192, 0.52) !important; background: rgba(56, 189, 152, 0.16) !important; color: #c8fff0 !important; }',
+        '.sth-local-btn-err { border-color: rgba(255, 125, 148, 0.56) !important; background: rgba(235, 87, 114, 0.18) !important; color: #ffd6dd !important; }',
         '#sth-results-catalog { margin: 0 0 18px; padding: 14px 18px; border: 1px solid rgba(124, 199, 255, 0.34); border-radius: 20px; background: linear-gradient(145deg, rgba(16, 28, 46, 0.94), rgba(10, 16, 28, 0.9)); display: grid; gap: 12px; }',
         '.sth-cat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }',
         '.sth-cat-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #c7d6ee; }',
@@ -1383,6 +1374,31 @@
         const normalized = normalizeLocalLibConfig(config);
         writeStoredValue(LOCAL_LIB_KEY, JSON.stringify(normalized));
         return normalized;
+    }
+
+    function promptLocalLibConfig() {
+        const cfg = readLocalLibConfig();
+        const nextUrl = window.prompt('输入本地媒体库服务地址（例如 http://192.168.1.10:8765，留空停用）：', cfg.url || '');
+        if (nextUrl === null) return false;
+        const trimmed = normalizeText(nextUrl).replace(/\/+$/, '');
+        if (!trimmed) {
+            saveLocalLibConfig({ enabled: false, url: '', token: '' });
+            window.location.reload();
+            return true;
+        }
+        const nextToken = window.prompt('输入 API Token（未设置请直接点确定留空）：', cfg.token || '');
+        if (nextToken === null) return false;
+        saveLocalLibConfig({ enabled: true, url: trimmed, token: normalizeText(nextToken) });
+        window.location.reload();
+        return true;
+    }
+
+    function extractPendingSearchQuery(hash) {
+        const raw = String(hash || '');
+        const match = raw.match(/(?:^|[#&])sth_q=([^&]+)/);
+        if (!match) return '';
+        try { return normalizeText(decodeURIComponent(match[1].replace(/\+/g, ' '))); }
+        catch (error) { return normalizeText(match[1]); }
     }
 
     function formatLocalBytes(bytes) {
@@ -1892,6 +1908,8 @@
         summary.setAttribute('role', 'status');
         const toolbarActions = document.createElement('div');
         toolbarActions.className = 'sth-results-actions';
+        const localConfigBtn = document.createElement('button');
+        localConfigBtn.type = 'button';
         const hideOwnedBtn = document.createElement('button');
         hideOwnedBtn.type = 'button';
         hideOwnedBtn.hidden = !(localLibConfig.enabled && localLibConfig.url);
@@ -1900,6 +1918,7 @@
         hideNonSoloBtn.hidden = !(localLibConfig.enabled && localLibConfig.url);
         const toggle = document.createElement('button');
         toggle.type = 'button';
+        toolbarActions.appendChild(localConfigBtn);
         toolbarActions.appendChild(hideOwnedBtn);
         toolbarActions.appendChild(hideNonSoloBtn);
         toolbarActions.appendChild(toggle);
@@ -1996,6 +2015,19 @@
             hideNonSoloBtn.textContent = hideNonSolo ? '显示合集/VR' : '隐藏合集/VR';
             hideNonSoloBtn.className = hideNonSolo ? 'is-subtle-active' : '';
             hideNonSoloBtn.setAttribute('aria-pressed', String(hideNonSolo));
+            if (!(localLibConfig.enabled && localLibConfig.url)) {
+                localConfigBtn.textContent = '连接本地库';
+                localConfigBtn.className = '';
+                localConfigBtn.title = '配置本地 jav-library 服务地址以启用实时查重与追更目录联动';
+            } else if (localMeta && localMeta.error) {
+                localConfigBtn.textContent = '本地库未连接';
+                localConfigBtn.className = 'sth-local-btn-err';
+                localConfigBtn.title = '无法连接 ' + localLibConfig.url + '，点击修改地址或检查 Tampermonkey 跨域允许';
+            } else {
+                localConfigBtn.textContent = localMeta ? ('本地库 (' + localMeta.totalVideos + ')') : '本地库连接中';
+                localConfigBtn.className = localMeta ? 'sth-local-btn-ok' : '';
+                localConfigBtn.title = '已连接 ' + localLibConfig.url + ' · 点击打开管理面板，Alt+点击修改配置';
+            }
             toggle.textContent = showAll ? '仅显示筛选版块' : '显示全部版块';
             toggle.setAttribute('aria-pressed', String(showAll));
             if (count === 0) {
@@ -2078,8 +2110,13 @@
                 const code = fillBtn.getAttribute('data-catalog-fill-code') || '';
                 if (code && input) {
                     input.value = code;
-                    if (typeof input.focus === 'function') input.focus();
-                    if (typeof input.select === 'function') input.select();
+                    const submitBtn = document.getElementById('scform_submit');
+                    if (submitBtn && !submitBtn.disabled && !submitBtn.hasAttribute('data-sth-cooling')) {
+                        submitBtn.click();
+                    } else {
+                        if (typeof input.focus === 'function') input.focus();
+                        if (typeof input.select === 'function') input.select();
+                    }
                 }
                 return;
             }
@@ -2099,6 +2136,14 @@
                     updateResults();
                 });
             }
+        });
+        localConfigBtn.addEventListener('click', function (event) {
+            if (!(localLibConfig.enabled && localLibConfig.url) || (localMeta && localMeta.error) || event.altKey) {
+                promptLocalLibConfig();
+                return;
+            }
+            if (typeof GM_openInTab === 'function') GM_openInTab(localLibConfig.url, { active: true });
+            else window.open(localLibConfig.url, '_blank', 'noopener,noreferrer');
         });
         hideOwnedBtn.addEventListener('click', function () {
             hideOwned = !hideOwned;
@@ -2153,6 +2198,24 @@
         input.setAttribute('aria-label', '搜索帖子');
         document.head.appendChild(style);
         document.documentElement.classList.add('sth-results');
+        const pendingQuery = extractPendingSearchQuery(location.hash);
+        if (pendingQuery) {
+            try {
+                if (window.history && typeof window.history.replaceState === 'function') {
+                    window.history.replaceState(null, '', location.pathname + location.search);
+                }
+            } catch (error) {}
+            input.value = pendingQuery;
+            enhancementTimeout(function () {
+                const submitBtn = document.getElementById('scform_submit');
+                if (submitBtn && !submitBtn.disabled && !submitBtn.hasAttribute('data-sth-cooling')) {
+                    submitBtn.click();
+                } else if (typeof input.focus === 'function') {
+                    input.focus();
+                    if (typeof input.select === 'function') input.select();
+                }
+            }, 60);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -3095,6 +3158,14 @@
                             hideNonSolo: !state.listPrefs.hideNonSolo
                         });
                         renderApp(true);
+                    } else if (pref === 'local-config') {
+                        if (!state.localLib.enabled || !state.localLib.url || (state.localMeta && state.localMeta.error) || event.altKey) {
+                            promptLocalLibConfig();
+                        } else if (typeof GM_openInTab === 'function') {
+                            GM_openInTab(state.localLib.url, { active: true });
+                        } else {
+                            window.open(state.localLib.url, '_blank', 'noopener,noreferrer');
+                        }
                     }
                     return;
                 }
@@ -3547,10 +3618,16 @@
                 const searchDraft = captureInputDraft(shell, '[data-search]');
                 const kwDraft = captureInputDraft(shell, '[data-block-kw-input]');
                 const sortLabel = state.listPrefs.sortMode === 'views' ? '排序：按热度' : '排序：按原序';
-                const hideOwnedButton = localEnabled
+                const localStatusButton = !localEnabled
+                    ? '<button type="button" class="sth-filter" data-list-pref="local-config" title="配置本地 jav-library 服务地址以启用实时查重与追更目录联动">连接本地库</button>'
+                    : (state.localMeta && state.localMeta.error
+                        ? '<button type="button" class="sth-filter sth-local-btn-err" data-list-pref="local-config" title="无法连接 ' + escapeHtml(state.localLib.url) + '，点击修改地址或检查 Tampermonkey 跨域允许">本地库未连接</button>'
+                        : '<button type="button" class="sth-filter' + (state.localMeta ? ' sth-local-btn-ok' : '') + '" data-list-pref="local-config" title="已连接 ' + escapeHtml(state.localLib.url) + ' · 点击打开管理面板，Alt+点击修改配置">' +
+                            (state.localMeta ? ('本地库 (' + state.localMeta.totalVideos + ')') : '本地库连接中') + '</button>');
+                const hideOwnedButton = localStatusButton + (localEnabled
                     ? '<button type="button" class="sth-filter' + (state.listPrefs.hideOwned ? ' is-subtle-active' : '') + '" data-list-pref="hide-owned" aria-pressed="' + (state.listPrefs.hideOwned ? 'true' : 'false') + '">隐藏已入库</button>' +
                       '<button type="button" class="sth-filter' + (state.listPrefs.hideNonSolo ? ' is-subtle-active' : '') + '" data-list-pref="hide-non-solo" aria-pressed="' + (state.listPrefs.hideNonSolo ? 'true' : 'false') + '">隐藏合集/VR</button>'
-                    : '';
+                    : '');
                 const localFooterHtml = localEnabled
                     ? (state.localMeta && state.localMeta.error
                         ? ' · 本地库未连接'
@@ -3771,6 +3848,7 @@
             normalizeLocalLibConfig: normalizeLocalLibConfig,
             readLocalLibConfig: readLocalLibConfig,
             saveLocalLibConfig: saveLocalLibConfig,
+            extractPendingSearchQuery: extractPendingSearchQuery,
             formatLocalBytes: formatLocalBytes,
             formatCatalogMetaLine: formatCatalogMetaLine,
             formatLocalLibTooltip: formatLocalLibTooltip,
