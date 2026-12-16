@@ -613,7 +613,7 @@ test('official maintainer identity parsing and author classification', () => {
     const accounts = {
         moderators: ['seseseaaa', '82h8oeddq', '４０４'],
         updatedAt: Date.now(),
-        rulesVersion: 2,
+        rulesVersion: 3,
         authors: {
             '560813': { name: '82h8oeddq', staff: true, group: '版主', checkedAt: Date.now() },
             '146216': { name: 'Hero168', staff: true, group: '发帖组', checkedAt: Date.now() },
@@ -674,9 +674,21 @@ test('official maintainer identity parsing and author classification', () => {
 
     assert.equal(api.isOfficialBoardId('37'), true, '亚洲有码原创 is an official release board');
     assert.equal(api.isOfficialBoardId('103'), true, '高清中文字幕 is an official release board');
+    assert.equal(api.isOfficialBoardId('106'), true, '每日合集 is a hidden official release board');
+    assert.equal(api.isOfficialBoardId('41'), true, '国产自拍 (在线视频区) is an official content board');
+    assert.equal(api.isOfficialBoardId('109'), true, '中文字幕 (在线视频区) is an official content board');
     assert.equal(api.isOfficialBoardId('145'), false, 'subtitle boards are not official release boards');
+    assert.equal(api.isOfficialBoardId('159'), false, '新作区 is left to author-based classification');
     assert.equal(api.isOfficialBoardHref('https://sehuatang.org/forum.php?mod=forumdisplay&fid=37'), true);
     assert.equal(api.isOfficialBoardHref('https://sehuatang.org/forum-142-1.html'), false, '转帖交流区 is not an official release board');
+
+    const challengeHtml = '<!DOCTYPE html><html><head><title>佛教谚语</title></head><body><script>var safeid=\'abc\';</script><script src="static/safe/js/webv3.js"></script></body></html>';
+    assert.equal(api.isSiteChallengeHtml(challengeHtml), true);
+    assert.equal(api.parseAuthorRoleFromProfileHtml(challengeHtml), null, 'challenge page must not be cached as a private author');
+    assert.equal(api.parseAuthorRoleFromProfileHtml('<html><title>提示信息</title><body>您所在的用户组无法进行此操作</body></html>'), null);
+    assert.deepEqual({ ...api.parseAuthorRoleFromProfileHtml(staffHtml) }, { staff: true, group: '版主' });
+    assert.deepEqual({ ...api.parseAuthorRoleFromProfileHtml(privateHtml) }, { staff: false, group: 'Lv8 武林高手' });
+    assert.deepEqual({ ...api.parseAuthorRoleFromProfileHtml('<a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=43" target="_blank">发帖组</a>') }, { staff: true, group: '发帖组' });
 
     const authorLink = { textContent: ' 82h8oeddq ', getAttribute: name => name === 'href' ? 'space-uid-560813.html' : null };
     const metaParagraph = { querySelectorAll: sel => sel === 'a[href*="space-uid-"]' ? [authorLink] : [] };

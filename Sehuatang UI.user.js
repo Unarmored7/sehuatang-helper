@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.10.0
+// @version      2.11.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -60,11 +60,11 @@
     const STAFF_AUTHOR_COLORS = ['#0033ff', '#ffcc00'];
     // 自提字幕区 / 自译字幕区 / 字幕分享区 (subtitle files only, not video boards).
     const SUBTITLE_FORUM_IDS = ['121', '145', '146'];
-    // 原创BT电影 category boards: every thread here is an official release, even when
+    // 原创BT电影 + 在线视频区 boards: every thread here is an official release, even when
     // posted by a legacy uploader account that is no longer in a staff group.
-    const OFFICIAL_BOARD_IDS = ['2', '36', '37', '38', '39', '103', '104', '107', '148', '151', '152', '160'];
+    const OFFICIAL_BOARD_IDS = ['2', '36', '37', '38', '39', '41', '42', '43', '44', '45', '46', '103', '104', '106', '107', '109', '148', '149', '151', '152', '160'];
     // Bump when official-account rules change so cached author roles are discarded.
-    const OFFICIAL_RULES_VERSION = 2;
+    const OFFICIAL_RULES_VERSION = 3;
     const AGE_GATE_SELECTOR = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
 
     const DEBUG = typeof GM_getValue === 'function' ? !!GM_getValue(DEBUG_KEY, false) : false;
@@ -579,6 +579,26 @@
         return /<em class="xg1">\s*管理组/.test(source);
     }
 
+    function isSiteChallengeHtml(html) {
+        return /<script>\s*var\s+safeid\s*=/.test(String(html || ''));
+    }
+
+    // Returns null for challenge/error pages so they are never cached as a private author.
+    function parseAuthorRoleFromProfileHtml(html) {
+        const source = String(html || '');
+        if (!source || isSiteChallengeHtml(source)) return null;
+        const groups = parseUserGroupsFromProfileHtml(source);
+        const hasManagement = /<em class="xg1">\s*管理组/.test(source);
+        if (!groups.length && !hasManagement) return null;
+        const staffGroup = groups.find(function (group) {
+            return STAFF_GROUP_IDS.indexOf(String(group.gid)) !== -1 || isStaffGroupLabel(group.label);
+        });
+        return {
+            staff: isStaffGroup(groups) || (!groups.length && hasManagement),
+            group: staffGroup ? staffGroup.label : (groups[0] ? groups[0].label : '')
+        };
+    }
+
     function isOfficialAuthor(author, accounts) {
         if (!author) return false;
         const uid = normalizeAuthorUid(author.uid);
@@ -656,16 +676,15 @@
                 return response.text();
             })
             .then(function (html) {
-                if (!html) return null;
-                const groups = parseUserGroupsFromProfileHtml(html);
-                const staff = isStaffProfileHtml(html);
-                const staffGroup = groups.find(function (group) {
-                    return STAFF_GROUP_IDS.indexOf(String(group.gid)) !== -1 || isStaffGroupLabel(group.label);
-                });
+                const role = parseAuthorRoleFromProfileHtml(html);
+                if (!role) {
+                    debugLog('author profile lookup returned challenge or unknown page', { uid: id });
+                    return null;
+                }
                 return {
                     uid: id,
-                    staff: staff,
-                    group: staffGroup ? staffGroup.label : (groups[0] ? groups[0].label : '')
+                    staff: role.staff,
+                    group: role.group
                 };
             })
             .catch(function (error) {
@@ -4199,6 +4218,8 @@
             parseUserGroupsFromProfileHtml: parseUserGroupsFromProfileHtml,
             isStaffGroup: isStaffGroup,
             isStaffProfileHtml: isStaffProfileHtml,
+            isSiteChallengeHtml: isSiteChallengeHtml,
+            parseAuthorRoleFromProfileHtml: parseAuthorRoleFromProfileHtml,
             isOfficialAuthor: isOfficialAuthor,
             getSearchRowAuthor: getSearchRowAuthor,
             isAgeGatePage: isAgeGatePage,
