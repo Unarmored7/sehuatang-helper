@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.8.2
+// @version      2.9.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -227,6 +227,100 @@
             }
         }
         return false;
+    }
+
+    // Release classification & ranking aligned with user preference:
+    // Tier 1: native 有码中字 (prefer newest)
+    // Tier 2: 二次加工中字 (fallback ONLY when no Tier 1 exists for that code)
+    // Tier 3: 有码无中字
+    // Tier 4: 无字二次加工 / 无码破解
+    function classifySearchRelease(item) {
+        const boardId = String((item && item.boardId) || '');
+        const boardName = normalizeText(item && item.boardName);
+        const title = normalizeText(item && item.originalTitle);
+        const tagsText = Array.isArray(item && item.tags) ? item.tags.join(' ') : '';
+        const text = (title + ' ' + tagsText).trim();
+
+        const hasSub = boardId === '103' ||
+            /中文字幕|中字/.test(boardName) ||
+            /中文字幕|中字|內嵌|内嵌|繁中|简中/.test(text);
+
+        const isProcessed = boardId === '36' ||
+            /无码|無碼/.test(boardName) ||
+            /无码破解|無碼破解|无码流出|無碼流出|破解|流出|LTX|AI修复|AI修復|AI增强|AI增強|AI重制|AI重製|60fps|60帧|60幀|补帧|補幀|去码|去碼|步兵/i.test(text);
+
+        let tier = 3;
+        let label = '无中字';
+        if (hasSub && !isProcessed) {
+            tier = 1;
+            label = '有码中字';
+        } else if (hasSub && isProcessed) {
+            tier = 2;
+            label = '二次加工中字';
+        } else if (!hasSub && isProcessed) {
+            tier = 4;
+            label = '无字破解/加工';
+        }
+        return { tier: tier, hasSub: hasSub, isProcessed: isProcessed, label: label };
+    }
+
+    function compareSearchCandidates(a, b) {
+        const ra = a.release || classifySearchRelease(a);
+        const rb = b.release || classifySearchRelease(b);
+        if (ra.tier !== rb.tier) return ra.tier - rb.tier;
+        const da = String(a.postDate || '');
+        const db = String(b.postDate || '');
+        if (da !== db) return db.localeCompare(da);
+        return (a.domIndex || 0) - (b.domIndex || 0);
+    }
+
+    function computeSearchRecommendations(entries) {
+        const picks = new Map();
+        const groups = new Map();
+        (entries || []).forEach(function (entry) {
+            const key = entry.code ? ('code:' + entry.code) : ('row:' + (entry.domIndex || 0));
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(entry);
+        });
+        groups.forEach(function (group) {
+            const sorted = group.slice().sort(compareSearchCandidates);
+            const best = sorted[0];
+            const bestRel = best && (best.release || classifySearchRelease(best));
+            const hasTier1 = bestRel && bestRel.tier === 1;
+            const hasSubWinner = bestRel && (bestRel.tier === 1 || bestRel.tier === 2);
+
+            sorted.forEach(function (entry, idx) {
+                const rel = entry.release || classifySearchRelease(entry);
+                if (idx === 0 && hasSubWinner) {
+                    picks.set(entry, {
+                        state: hasTier1 ? 'best' : 'fallback',
+                        badge: hasTier1 ? '★ 推荐首选 · 有码中字' : '兜底中字 · 二次加工',
+                        reason: hasTier1
+                            ? '符合首选标准：官方原生有码中字' + (group.length > 1 ? '（同番号最优/最新）' : '')
+                            : '当前页未见原生有码中字，按规则兜底推荐带中字的二次加工版'
+                    });
+                } else if (rel.tier === 1) {
+                    picks.set(entry, {
+                        state: 'alt',
+                        badge: '旧版有码中字',
+                        reason: '同番号已有更新的官方原生有码中字版本'
+                    });
+                } else if (rel.tier === 2) {
+                    picks.set(entry, {
+                        state: 'dim',
+                        badge: '二次加工中字',
+                        reason: hasTier1 ? '同番号已有原生有码中字，不建议选二次加工版' : '同番号已有更新的兜底版本'
+                    });
+                } else {
+                    picks.set(entry, {
+                        state: 'dim',
+                        badge: rel.label,
+                        reason: '无中文字幕（非目标版本）'
+                    });
+                }
+            });
+        });
+        return picks;
     }
 
     function formatViewCount(views) {
@@ -1927,7 +2021,7 @@
             localTagState = next.local;
             updateResults();
         }
-        const rowData = rows.map(function (row) {
+        const rowData = rows.map(function (row, domIndex) {
             const link = row.querySelector('h3 a');
             const originalHtml = link.innerHTML;
             const originalTooltip = link.getAttribute('title');
@@ -1936,13 +2030,22 @@
             const paragraphs = row.querySelectorAll('p');
             const meta = paragraphs && paragraphs.length ? paragraphs[paragraphs.length - 1] : row;
             const metaLinks = (meta && meta.querySelectorAll) ? Array.from(meta.querySelectorAll('a[href]')) : [];
+            let boardId = '';
+            let boardName = '';
             const subtitleBoard = metaLinks.some(function (anchor) {
                 return isSubtitleForumHref(anchor.href || anchor.getAttribute('href'));
             });
             const vrBoard = metaLinks.some(function (anchor) {
                 const fid = extractForumId(anchor.href || anchor.getAttribute('href'));
+                if (fid && !boardId) {
+                    boardId = fid;
+                    boardName = normalizeText(anchor.textContent);
+                }
                 return !!fid && isVrText(anchor.textContent);
             });
+            const metaText = normalizeText(meta ? meta.textContent : '');
+            const dateMatch = metaText.match(/\b(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)\b/);
+            const postDate = dateMatch ? dateMatch[1] : '';
             function onRowClick(event) {
                 const cardTag = event && event.target && event.target.closest ? event.target.closest('[data-card-tag]') : null;
                 if (cardTag) {
@@ -1965,19 +2068,25 @@
                 else link.setAttribute('title', originalTooltip);
                 row.removeAttribute('data-sth-filtered');
                 row.removeAttribute('data-sth-visited');
+                row.removeAttribute('data-sth-pick');
             });
             const originalTitle = normalizeText(link.textContent);
             const title = formatThreadTitle(originalTitle);
             link.title = originalTitle;
             link.innerHTML = (title.code ? '<span class="sth-result-code">' + escapeHtml(title.code) + '</span>' : '') +
+                '<span class="sth-pick-slot"></span>' +
                 '<span class="sth-local-slot"></span>' +
                 renderMetadataTags(title.tags, 'sth-result-tag', { interactive: true }) +
                 '<span>' + escapeHtml(title.title) + '</span>';
-            return {
+            const entry = {
+                domIndex: domIndex,
                 row: row,
                 link: link,
                 threadId: threadId,
                 author: author,
+                boardId: boardId,
+                boardName: boardName,
+                postDate: postDate,
                 subtitleBoard: subtitleBoard,
                 vrBoard: vrBoard,
                 code: title.code || '',
@@ -1985,6 +2094,8 @@
                 tags: title.tags || [],
                 originalTitle: originalTitle
             };
+            entry.release = classifySearchRelease(entry);
+            return entry;
         });
         const style = document.createElement('style');
         style.id = 'sth-results-style';
@@ -2018,7 +2129,17 @@
             '.sth-results-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}',
             '#sth-results-toolbar button,.sth-results .pg a,.sth-results .pg strong,.sth-results .pg label{display:inline-block;padding:9px 14px;border:1px solid #35445f;border-radius:18px;background:#182438;color:#edf3ff;font:inherit;cursor:pointer;}',
             '#sth-results-toolbar button.is-subtle-active{border-color:rgba(124,199,255,.56);background:rgba(124,199,255,.2);color:#e6f4ff;font-weight:700;}',
-            '.sth-results #ct li.pbw{list-style:none;padding:20px 24px!important;margin:0 0 14px;border:1px solid #30435a;border-radius:22px;background:linear-gradient(180deg,#121f30,#0b1420);box-shadow:0 16px 40px #0003;}',
+            '.sth-results #ct li.pbw{list-style:none;padding:20px 24px!important;margin:0 0 14px;border:1px solid #30435a;border-radius:22px;background:linear-gradient(180deg,#121f30,#0b1420);box-shadow:0 16px 40px #0003;transition:opacity .15s ease,border-color .15s ease;}',
+            '.sth-results #ct li.pbw[data-sth-pick="best"]{border-color:rgba(103,228,192,.72)!important;background:linear-gradient(145deg,rgba(18,44,50,.95),rgba(11,22,34,.92))!important;box-shadow:inset 4px 0 0 #67e4c0,0 18px 44px rgba(103,228,192,.14)!important;}',
+            '.sth-results #ct li.pbw[data-sth-pick="fallback"]{border-color:rgba(255,190,118,.68)!important;box-shadow:inset 4px 0 0 #ffbe76,0 16px 40px rgba(255,190,118,.12)!important;}',
+            '.sth-results #ct li.pbw[data-sth-pick="dim"]{opacity:.56;}',
+            '.sth-results #ct li.pbw[data-sth-pick="dim"]:hover{opacity:.94;}',
+            '.sth-pick-slot{display:inline;}',
+            '.sth-tag-pick{display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.5;vertical-align:middle;}',
+            '.sth-tag-pick-best{background:linear-gradient(135deg,#7cc7ff 0%,#67e4c0 100%);color:#06131c;}',
+            '.sth-tag-pick-fallback{background:rgba(255,190,118,.24);color:#ffe4c2;border:1px solid rgba(255,190,118,.62);}',
+            '.sth-tag-pick-alt{background:rgba(103,228,192,.14);color:#b7f3df;border:1px solid rgba(103,228,192,.36);}',
+            '.sth-tag-pick-dim{background:rgba(100,116,139,.2);color:#98aac2;border:1px solid rgba(120,141,181,.3);font-weight:700;}',
             '.sth-results #ct li.pbw[data-sth-filtered]{display:none!important;}.sth-results #ct li.pbw h3{margin:0 0 12px;font-size:18px;line-height:1.7;word-break:break-word;}',
             '.sth-results #ct a{color:#dce7fb;}.sth-results #ct li.pbw h3 font{color:#9bd5ff!important;}.sth-results #ct li.pbw p{color:#9cacbf;line-height:1.8;word-break:break-word;}',
             '#sth-results-tagbar{margin:0 0 18px;padding:14px 18px;border:1px solid #2b394e;border-radius:20px;background:rgba(12,18,30,.9);}',
@@ -2076,6 +2197,7 @@
             let hiddenOwnedCount = 0;
             let hiddenNonSoloCount = 0;
             const scopedItems = [];
+            const visibleEntries = [];
             rowData.forEach(function (entry) {
                 if (entry.threadId && visitedSet.has(entry.threadId)) entry.row.setAttribute('data-sth-visited', '1');
                 else entry.row.removeAttribute('data-sth-visited');
@@ -2105,9 +2227,39 @@
                 if (candidate && hiddenByOwned) hiddenOwnedCount += 1;
                 if (candidate && hiddenByNonSolo) hiddenNonSoloCount += 1;
                 const visible = candidate && !hiddenByOwned && !hiddenByNonSolo && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
-                if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
-                else entry.row.setAttribute('data-sth-filtered', '1');
+                if (visible) {
+                    entry.row.removeAttribute('data-sth-filtered');
+                    visibleEntries.push(entry);
+                    count++;
+                } else {
+                    entry.row.setAttribute('data-sth-filtered', '1');
+                    entry.row.removeAttribute('data-sth-pick');
+                }
             });
+            const pickMap = computeSearchRecommendations(visibleEntries);
+            visibleEntries.forEach(function (entry) {
+                const pick = pickMap.get(entry);
+                const pickSlot = entry.link && entry.link.querySelector ? entry.link.querySelector('.sth-pick-slot') : null;
+                if (pick) {
+                    entry.row.setAttribute('data-sth-pick', pick.state);
+                    if (pickSlot) {
+                        pickSlot.innerHTML = '<span class="sth-tag-pick sth-tag-pick-' + escapeHtml(pick.state) + '" title="' + escapeHtml(pick.reason) + '">' + escapeHtml(pick.badge) + '</span>';
+                    }
+                } else {
+                    entry.row.removeAttribute('data-sth-pick');
+                    if (pickSlot) pickSlot.innerHTML = '';
+                }
+            });
+            const queryCode = formatThreadTitle(normalizeText(input ? input.value : '')).code;
+            if (queryCode && visibleEntries.length > 1) {
+                const listParent = visibleEntries[0].row && visibleEntries[0].row.parentNode;
+                if (listParent && typeof listParent.appendChild === 'function') {
+                    const ordered = visibleEntries.slice().sort(compareSearchCandidates);
+                    ordered.forEach(function (entry) {
+                        if (entry.row && entry.row.parentNode === listParent) listParent.appendChild(entry.row);
+                    });
+                }
+            }
             const tagbarHtml = renderTagFilterBar(scopedItems.map(function (item) { return item.tags; }), effectiveFilters, {
                 expanded: tagsExpanded,
                 visibleCount: count,
@@ -4015,6 +4167,9 @@
             isVrText: isVrText,
             isVrCode: isVrCode,
             isVrPost: isVrPost,
+            classifySearchRelease: classifySearchRelease,
+            compareSearchCandidates: compareSearchCandidates,
+            computeSearchRecommendations: computeSearchRecommendations,
             formatViewCount: formatViewCount,
             formatThreadTitle: formatThreadTitle,
             renderMetadataTags: renderMetadataTags,

@@ -905,3 +905,34 @@ test('VR posts are detected by code, title, tag, board, and catalog without fals
     assert.equal(api.isVrPost({ code: 'BGN-054', originalTitle: '普通作品' }, { catalog: { workType: 'vr' } }), true);
     assert.equal(api.isVrPost({ code: 'BGN-054', originalTitle: '新人 プレステージ専属デビュー', tags: ['有码高清'] }, { catalog: { workType: 'solo' } }), false);
 });
+
+test('search release classification and recommendation prefers native 有码中字 > newest > 二次加工中字 fallback > 无中字', () => {
+    const { exports: api } = fixture('https://sehuatang.org/');
+
+    // Case 1: ABP-889 (高清中文字幕 vs 亚洲有码原创)
+    const abpSub = { domIndex: 0, code: 'ABP-889', boardId: '103', boardName: '高清中文字幕', postDate: '2020-05-07 10:07', originalTitle: 'ABP-889 体育系空灵美少女', tags: [] };
+    const abpRaw = { domIndex: 1, code: 'ABP-889', boardId: '37', boardName: '亚洲有码原创', postDate: '2019-08-09 11:00', originalTitle: 'ABP-889 スポコス汗だく', tags: [] };
+    const picks1 = api.computeSearchRecommendations([abpRaw, abpSub]);
+    assert.equal(picks1.get(abpSub).state, 'best');
+    assert.match(picks1.get(abpSub).badge, /推荐首选/);
+    assert.equal(picks1.get(abpRaw).state, 'dim');
+    assert.equal(picks1.get(abpRaw).badge, '无中字');
+    assert.deepEqual([abpRaw, abpSub].sort(api.compareSearchCandidates)[0], abpSub);
+
+    // Case 2: Native 有码中字 beats newer 二次加工中字; among native, newer wins
+    const nativeOld = { domIndex: 0, code: 'ABF-100', boardId: '103', boardName: '高清中文字幕', postDate: '2021-01-01 10:00', originalTitle: 'ABF-100 老版', tags: [] };
+    const nativeNew = { domIndex: 1, code: 'ABF-100', boardId: '103', boardName: '高清中文字幕', postDate: '2024-06-01 10:00', originalTitle: 'ABF-100 新版', tags: [] };
+    const ltxNewer = { domIndex: 2, code: 'ABF-100', boardId: '103', boardName: '高清中文字幕', postDate: '2026-01-01 10:00', originalTitle: 'ABF-100 [LTX破解] 翻新版', tags: ['LTX破解'] };
+    const picks2 = api.computeSearchRecommendations([nativeOld, ltxNewer, nativeNew]);
+    assert.equal(picks2.get(nativeNew).state, 'best');
+    assert.equal(picks2.get(nativeOld).state, 'alt');
+    assert.equal(picks2.get(ltxNewer).state, 'dim');
+
+    // Case 3: Fallback to 二次加工中字 only when no native 有码中字 exists
+    const procSub = { domIndex: 0, code: 'BGN-054', boardId: '103', boardName: '高清中文字幕', postDate: '2024-03-01 10:00', originalTitle: 'BGN-054 [无码破解] 中文字幕', tags: ['无码破解'] };
+    const rawOnly = { domIndex: 1, code: 'BGN-054', boardId: '37', boardName: '亚洲有码原创', postDate: '2019-04-19 10:00', originalTitle: 'BGN-054 原盘', tags: [] };
+    const picks3 = api.computeSearchRecommendations([rawOnly, procSub]);
+    assert.equal(picks3.get(procSub).state, 'fallback');
+    assert.match(picks3.get(procSub).badge, /兜底中字/);
+    assert.equal(picks3.get(rawOnly).state, 'dim');
+});
