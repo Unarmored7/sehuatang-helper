@@ -665,3 +665,83 @@ test('official maintainer identity parsing and author classification', () => {
     const parsed = api.getSearchRowAuthor(row);
     assert.deepEqual({ ...parsed }, { name: '82h8oeddq', uid: '560813', color: '' });
 });
+
+test('batch blocked keywords, hit counts, interactive card tags, draft retention, and search-scoped includes', () => {
+    const f = fixture('https://sehuatang.org/');
+    const api = f.exports;
+
+    assert.deepEqual(Array.from(api.parseBlockedKeywordInput('LTX, AI破解，无码；ltx  4k')), ['LTX', 'AI破解', '无码', '4k']);
+    const batched = api.toggleTagFilterState({ include: [], exclude: [], blockedKeywords: [], mode: 'any' }, 'LTX, AI破解 无码', 'add-keyword');
+    assert.deepEqual(Array.from(batched.blockedKeywords), ['LTX', 'AI破解', '无码']);
+
+    const items = [
+        { tags: ['LTX模型破解'], originalTitle: 'ABC-123 [LTX模型破解] 翻新' },
+        { tags: ['4K'], originalTitle: 'DEF-456 LTX2.0 无括号标题' },
+        { tags: ['4K'], originalTitle: 'GHI-789 正常新片' }
+    ];
+    const hits = api.countBlockedKeywordHits(items, ['LTX', 'AI破解']);
+    assert.equal(hits.ltx, 2);
+    assert.equal(hits['ai破解'], 0);
+    const barHtml = api.renderTagFilterBar(items.map(i => i.tags), { include: [], exclude: [], blockedKeywords: ['LTX', 'AI破解'], mode: 'any' }, {
+        keywordItems: items,
+        visibleCount: 1,
+        totalCount: 3
+    });
+    assert.match(barHtml, /class="sth-kw-count" title="本页命中 2 帖">2</);
+    assert.match(barHtml, /class="sth-kw-count is-zero" title="本页命中 0 帖">0</);
+
+    const cardTagsHtml = api.renderMetadataTags(['4K', '<x>'], 'sth-tag sth-tag-meta', {
+        interactive: true,
+        includeSet: new Set(['4k'])
+    });
+    assert.match(cardTagsHtml, /sth-card-tag is-included/);
+    assert.match(cardTagsHtml, /data-card-tag="4K"/);
+    assert.match(cardTagsHtml, /data-card-tag-action="exclude"/);
+    assert.match(cardTagsHtml, /&lt;x&gt;/);
+
+    // Search page isolates local include/mode from list page while sharing global exclusions
+    const saved = { include: ['4K'], exclude: ['LTX模型破解'], blockedKeywords: ['LTX'], mode: 'all' };
+    const effective = api.buildSearchEffectiveTagFilters(saved, [], 'any');
+    assert.deepEqual(Array.from(effective.include), []);
+    assert.deepEqual(Array.from(effective.exclude), ['LTX模型破解']);
+    assert.deepEqual(Array.from(effective.blockedKeywords), ['LTX']);
+    assert.equal(api.matchesTagFilters(['中文字幕'], effective, 'ABC-123 标题'), true, 'list include must not hide search results');
+
+    let step = api.applySearchTagFilterAction(saved, { include: [], mode: 'any' }, '中文字幕', 'include');
+    assert.equal(step.saveGlobal, false);
+    assert.deepEqual(Array.from(step.local.include), ['中文字幕']);
+    assert.deepEqual(Array.from(step.saved.include), ['4K']);
+
+    step = api.applySearchTagFilterAction(step.saved, step.local, 'LTX模型破解', 'include');
+    assert.equal(step.saveGlobal, true, 'including a globally excluded tag clears it from global exclude');
+    assert.deepEqual(Array.from(step.saved.exclude), []);
+    assert.deepEqual(Array.from(step.local.include), ['中文字幕', 'LTX模型破解']);
+
+    step = api.applySearchTagFilterAction(step.saved, step.local, '中文字幕', 'exclude');
+    assert.equal(step.saveGlobal, true);
+    assert.deepEqual(Array.from(step.saved.exclude), ['中文字幕']);
+    assert.deepEqual(Array.from(step.local.include), ['LTX模型破解']);
+
+    step = api.applySearchTagFilterAction(step.saved, step.local, '', 'clear');
+    assert.equal(step.saveGlobal, true);
+    assert.deepEqual(Array.from(step.local.include), []);
+    assert.deepEqual(Array.from(step.saved.exclude), []);
+    assert.deepEqual(Array.from(step.saved.blockedKeywords), []);
+    assert.deepEqual(Array.from(step.saved.include), ['4K'], 'clearing search filters preserves list-page saved includes');
+
+    // Draft retention across DOM rebuild
+    let focused = false;
+    let range = null;
+    const oldInput = { value: 'LTX', selectionStart: 1, selectionEnd: 3 };
+    const newInput = {
+        value: '',
+        focus() { focused = true; },
+        setSelectionRange(start, end) { range = [start, end]; }
+    };
+    f.document.activeElement = oldInput;
+    const draft = api.captureInputDraft({ querySelector: () => oldInput }, '[data-block-kw-input]');
+    api.restoreInputDraft({ querySelector: () => newInput }, '[data-block-kw-input]', draft);
+    assert.equal(newInput.value, 'LTX');
+    assert.equal(focused, true);
+    assert.deepEqual(range, [1, 3]);
+});

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.1.1
+// @version      2.2.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -196,10 +196,56 @@
         };
     }
 
-    function renderMetadataTags(tags, className) {
+    function renderMetadataTags(tags, className, options) {
+        const opts = options || {};
+        const interactive = !!opts.interactive;
+        const includeSet = opts.includeSet || null;
         return (tags || []).map(function (tag) {
-            return '<span class="' + className + '">' + escapeHtml(tag) + '</span>';
+            const label = normalizeText(tag);
+            if (!label) return '';
+            const included = interactive && includeSet && includeSet.has(normalizeTagKey(label));
+            const fullClass = className + (interactive ? ' sth-card-tag' : '') + (included ? ' is-included' : '');
+            if (!interactive) {
+                return '<span class="' + fullClass + '">' + escapeHtml(label) + '</span>';
+            }
+            const mainTitle = included
+                ? ('取消仅看「' + label + '」')
+                : ('点击仅看「' + label + '」');
+            const excludeTitle = '点击排除「' + label + '」';
+            return '<span class="' + fullClass + '" data-card-tag="' + escapeHtml(label) + '" title="' + escapeHtml(mainTitle) + '">' +
+                '<span class="sth-card-tag-label">' + escapeHtml(label) + '</span>' +
+                '<span class="sth-card-tag-x" data-card-tag-action="exclude" data-card-tag="' + escapeHtml(label) + '" title="' + escapeHtml(excludeTitle) + '" aria-label="' + escapeHtml(excludeTitle) + '">×</span>' +
+                '</span>';
         }).join('');
+    }
+
+    function captureInputDraft(container, selector) {
+        if (!container || !container.querySelector) return null;
+        const input = container.querySelector(selector);
+        if (!input) return null;
+        const focused = typeof document !== 'undefined' && document.activeElement === input;
+        const value = typeof input.value === 'string' ? input.value : '';
+        if (!focused && !value) return null;
+        return {
+            value: value,
+            focused: focused,
+            start: typeof input.selectionStart === 'number' ? input.selectionStart : value.length,
+            end: typeof input.selectionEnd === 'number' ? input.selectionEnd : value.length
+        };
+    }
+
+    function restoreInputDraft(container, selector, draft) {
+        if (!draft || !container || !container.querySelector) return;
+        const input = container.querySelector(selector);
+        if (!input) return;
+        if (typeof draft.value === 'string') input.value = draft.value;
+        if (draft.focused && typeof input.focus === 'function') {
+            input.focus();
+            if (typeof input.setSelectionRange === 'function') {
+                const len = input.value.length;
+                input.setSelectionRange(Math.min(draft.start, len), Math.min(draft.end, len));
+            }
+        }
     }
 
     function copyTextWithFallback(text) {
@@ -783,17 +829,59 @@
         '.sth-tag-clear:hover { background: rgba(235, 87, 114, 0.22); border-color: rgba(255, 125, 148, 0.56); }',
         '.sth-kw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
         '.sth-kw-form { display: inline-flex; align-items: center; gap: 6px; }',
-        '.sth-kw-input { width: 170px; max-width: 100%; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.22); background: rgba(5, 9, 16, 0.45); color: #edf3ff; font: inherit; font-size: 12px; outline: none; }',
+        '.sth-kw-input { width: 210px; max-width: 100%; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.22); background: rgba(5, 9, 16, 0.45); color: #edf3ff; font: inherit; font-size: 12px; outline: none; }',
         '.sth-kw-input::placeholder { color: #7f90ad; }',
         '.sth-kw-input:focus { border-color: rgba(255, 125, 148, 0.52); box-shadow: 0 0 0 2px rgba(255, 125, 148, 0.14); }',
         '.sth-kw-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255, 125, 148, 0.46); background: rgba(235, 87, 114, 0.18); color: #ffd6dd; font-size: 12px; line-height: 1.4; }',
+        '.sth-kw-count { padding: 0 5px; border-radius: 999px; background: rgba(255, 125, 148, 0.22); color: #ffe0e6; font-size: 11px; font-weight: 600; }',
+        '.sth-kw-count.is-zero { background: rgba(255, 255, 255, 0.08); color: #c79ea7; }',
         '.sth-kw-remove { padding: 0 2px; border: 0; background: transparent; color: #ffd6dd; font: inherit; font-weight: 800; cursor: pointer; line-height: 1; }',
         '.sth-kw-remove:hover { color: #fff; }',
-        '.sth-empty-actions { margin-top: 14px; }'
+        '.sth-card-tag { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }',
+        '.sth-card-tag:hover { background: rgba(124, 199, 255, 0.24); border-color: rgba(124, 199, 255, 0.56); color: #f4f9ff; }',
+        '.sth-card-tag.is-included { background: rgba(56, 189, 152, 0.24); border-color: rgba(103, 228, 192, 0.62); color: #d8fff3; }',
+        '.sth-card-tag-x { display: inline-flex; align-items: center; justify-content: center; margin-left: 2px; padding: 0 3px; border-radius: 999px; color: #9cacbf; font-weight: 800; line-height: 1.2; opacity: 0.72; }',
+        '.sth-card-tag-x:hover { background: rgba(255, 125, 148, 0.34); color: #fff; opacity: 1; }',
+        '.sth-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }'
     ].join('');
 
     function normalizeTagKey(tag) {
         return normalizeText(tag).toLowerCase();
+    }
+
+    function parseBlockedKeywordInput(raw) {
+        const parts = String(raw || '').split(/[,，;；\s]+/);
+        const seen = new Set();
+        const result = [];
+        for (let i = 0; i < parts.length; i++) {
+            const label = normalizeText(parts[i]);
+            const key = normalizeTagKey(label);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            result.push(label);
+        }
+        return result;
+    }
+
+    function countBlockedKeywordHits(items, blockedKeywords) {
+        const counts = {};
+        const keywords = (blockedKeywords || []).map(function (kw) {
+            return { key: normalizeTagKey(kw) };
+        }).filter(function (entry) { return !!entry.key; });
+        keywords.forEach(function (entry) { counts[entry.key] = 0; });
+        if (!keywords.length || !Array.isArray(items) || !items.length) return counts;
+        items.forEach(function (item) {
+            const tags = item && Array.isArray(item.tags) ? item.tags : [];
+            const tagText = tags.map(normalizeTagKey).filter(Boolean).join(' ');
+            const haystack = (tagText + ' ' + normalizeTagKey(item && item.originalTitle ? item.originalTitle : '')).trim();
+            if (!haystack) return;
+            for (let i = 0; i < keywords.length; i++) {
+                if (haystack.indexOf(keywords[i].key) !== -1) {
+                    counts[keywords[i].key] += 1;
+                }
+            }
+        });
+        return counts;
     }
 
     function normalizeTagFilterState(raw) {
@@ -881,11 +969,77 @@
                 next.exclude.push(label);
             }
         } else if (action === 'add-keyword') {
-            if (!hasKey(next.blockedKeywords)) next.blockedKeywords.push(label);
+            parseBlockedKeywordInput(value).forEach(function (kw) {
+                const kwKey = normalizeTagKey(kw);
+                if (!next.blockedKeywords.some(function (item) { return normalizeTagKey(item) === kwKey; })) {
+                    next.blockedKeywords.push(kw);
+                }
+            });
         } else if (action === 'remove-keyword') {
             next.blockedKeywords = removeKey(next.blockedKeywords);
         }
         return next;
+    }
+
+    function buildSearchEffectiveTagFilters(savedFilters, localInclude, localMode) {
+        const saved = normalizeTagFilterState(savedFilters);
+        return normalizeTagFilterState({
+            include: Array.isArray(localInclude) ? localInclude : [],
+            exclude: saved.exclude,
+            blockedKeywords: saved.blockedKeywords,
+            mode: localMode === 'all' ? 'all' : 'any'
+        });
+    }
+
+    function applySearchTagFilterAction(savedFilters, localState, value, action) {
+        const saved = normalizeTagFilterState(savedFilters);
+        const local = {
+            include: Array.isArray(localState && localState.include) ? localState.include.slice() : [],
+            mode: localState && localState.mode === 'all' ? 'all' : 'any'
+        };
+        if (action === 'clear') {
+            return {
+                saved: { include: saved.include, exclude: [], blockedKeywords: [], mode: saved.mode },
+                local: { include: [], mode: 'any' },
+                saveGlobal: saved.exclude.length > 0 || saved.blockedKeywords.length > 0
+            };
+        }
+        if (action === 'mode') {
+            local.mode = local.mode === 'all' ? 'any' : 'all';
+            return { saved: saved, local: local, saveGlobal: false };
+        }
+        if (action === 'include') {
+            const label = normalizeText(value);
+            const key = normalizeTagKey(label);
+            if (!key) return { saved: saved, local: local, saveGlobal: false };
+            const hasLocal = local.include.some(function (item) { return normalizeTagKey(item) === key; });
+            if (hasLocal) {
+                local.include = local.include.filter(function (item) { return normalizeTagKey(item) !== key; });
+                return { saved: saved, local: local, saveGlobal: false };
+            }
+            const hadExcluded = saved.exclude.some(function (item) { return normalizeTagKey(item) === key; });
+            if (hadExcluded) {
+                saved.exclude = saved.exclude.filter(function (item) { return normalizeTagKey(item) !== key; });
+            }
+            local.include.push(label);
+            return { saved: saved, local: local, saveGlobal: hadExcluded };
+        }
+        if (action === 'exclude') {
+            const label = normalizeText(value);
+            const key = normalizeTagKey(label);
+            if (!key) return { saved: saved, local: local, saveGlobal: false };
+            const nextSaved = toggleTagFilterState(saved, label, 'exclude');
+            local.include = local.include.filter(function (item) { return normalizeTagKey(item) !== key; });
+            return { saved: nextSaved, local: local, saveGlobal: true };
+        }
+        if (action === 'add-keyword' || action === 'remove-keyword') {
+            return {
+                saved: toggleTagFilterState(saved, value, action),
+                local: local,
+                saveGlobal: true
+            };
+        }
+        return { saved: saved, local: local, saveGlobal: false };
     }
 
     function hasActiveTagFilters(filters) {
@@ -1030,21 +1184,30 @@
                 ? '<button type="button" class="sth-tag-action sth-tag-clear" data-tag-action="clear">清空筛选</button>'
                 : ''
         ].join('');
+        const keywordHitCounts = Array.isArray(opts.keywordItems)
+            ? countBlockedKeywordHits(opts.keywordItems, normalized.blockedKeywords)
+            : null;
         const keywordChipsHtml = normalized.blockedKeywords.map(function (kw) {
+            const hitCount = keywordHitCounts ? (keywordHitCounts[normalizeTagKey(kw)] || 0) : null;
+            const hitBadge = hitCount !== null
+                ? '<span class="sth-kw-count' + (hitCount === 0 ? ' is-zero' : '') + '" title="本页命中 ' + hitCount + ' 帖">' + hitCount + '</span>'
+                : '';
             return '<span class="sth-kw-chip"><span>屏蔽词：' + escapeHtml(kw) + '</span>' +
+                hitBadge +
                 '<button type="button" class="sth-kw-remove" data-tag-action="remove-keyword" data-tag="' + escapeHtml(kw) + '" aria-label="移除屏蔽词 ' + escapeHtml(kw) + '" title="移除屏蔽词">×</button></span>';
         }).join('');
         const keywordRowHtml = '<div class="sth-kw-row">' +
             '<span class="sth-kw-form">' +
-            '<input class="sth-kw-input" data-block-kw-input="1" type="text" autocomplete="off" placeholder="+ 持久屏蔽词（如 LTX）" aria-label="添加持久屏蔽词">' +
+            '<input class="sth-kw-input" data-block-kw-input="1" type="text" autocomplete="off" placeholder="+ 持久屏蔽词（空格/逗号分隔）" aria-label="添加持久屏蔽词">' +
             '<button type="button" class="sth-tag-action" data-tag-action="add-keyword">屏蔽</button>' +
             '</span>' +
             keywordChipsHtml +
             '</div>';
+        const defaultHint = opts.hintText || '点标签仅看 · 点 × 排除 · 卡片标签可直接点选 · 屏蔽词跨页同步';
         return '<div class="sth-tagbar" data-tagbar="1">' +
             '<div class="sth-tagbar-head">' +
             '<div class="sth-tagbar-meta"><span class="sth-tagbar-label">标签与屏蔽</span><span class="sth-tagbar-hint">' +
-            escapeHtml(summaryParts.length ? summaryParts.join(' · ') : '点标签仅看 · 点 × 排除 · 屏蔽词模糊匹配标签与标题（自动保存并跨页同步）') +
+            escapeHtml(summaryParts.length ? summaryParts.join(' · ') : defaultHint) +
             '</span></div>' +
             (controlsHtml ? '<div class="sth-tagbar-controls">' + controlsHtml + '</div>' : '') +
             '</div>' +
@@ -1324,13 +1487,36 @@
             return !!row.querySelector('h3 a');
         });
         let visitedSet = readVisitedThreads();
+        let showAll = false;
+        let tagsExpanded = false;
+        let savedTagFilters = readTagFilters();
+        let localTagState = { include: [], mode: 'any' };
+        let lastTagbarHtml = '';
+        function getEffectiveTagFilters() {
+            return buildSearchEffectiveTagFilters(savedTagFilters, localTagState.include, localTagState.mode);
+        }
+        function handleTagAction(value, action) {
+            const next = applySearchTagFilterAction(savedTagFilters, localTagState, value, action);
+            savedTagFilters = next.saveGlobal ? saveTagFilters(next.saved) : next.saved;
+            localTagState = next.local;
+            updateResults();
+        }
         const rowData = rows.map(function (row) {
             const link = row.querySelector('h3 a');
             const originalHtml = link.innerHTML;
             const originalTooltip = link.getAttribute('title');
             const threadId = extractThreadId(link.href);
             const author = getSearchRowAuthor(row);
-            function onRowClick() {
+            function onRowClick(event) {
+                const cardTag = event && event.target && event.target.closest ? event.target.closest('[data-card-tag]') : null;
+                if (cardTag) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const tag = cardTag.getAttribute('data-card-tag') || '';
+                    const action = cardTag.getAttribute('data-card-tag-action') || (event.altKey ? 'exclude' : 'include');
+                    handleTagAction(tag, action);
+                    return;
+                }
                 if (!threadId) return;
                 visitedSet = markThreadsVisited(threadId);
                 row.setAttribute('data-sth-visited', '1');
@@ -1348,10 +1534,11 @@
             const title = formatThreadTitle(originalTitle);
             link.title = originalTitle;
             link.innerHTML = (title.code ? '<span class="sth-result-code">' + escapeHtml(title.code) + '</span>' : '') +
-                renderMetadataTags(title.tags, 'sth-result-code') +
+                renderMetadataTags(title.tags, 'sth-result-tag', { interactive: true }) +
                 '<span>' + escapeHtml(title.title) + '</span>';
             return {
                 row: row,
+                link: link,
                 threadId: threadId,
                 author: author,
                 tags: title.tags || [],
@@ -1380,6 +1567,7 @@
             '.sth-results #ct li.pbw p:not(:last-child){display:none!important;}.sth-results #ct li.pbw p:last-child{margin:10px 0 0!important;font-size:12px!important;}',
             '.sth-results #ct li.pbw p:last-child span,.sth-results #ct li.pbw p:last-child a{color:#9cacbf!important;text-decoration:none!important;}',
             '.sth-result-code{display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.5;vertical-align:middle;background:#d5ebff;color:#0d4f8d;}',
+            '.sth-result-tag{margin:0 6px 4px 0;padding:1px 8px;border-radius:999px;border:1px solid rgba(137,170,232,.28);background:rgba(124,152,206,.2);color:#d6e4ff;font-size:12px;font-weight:700;line-height:1.5;vertical-align:middle;}',
             '.sth-results #ct .mw{width:auto!important;min-width:0!important;max-width:none!important;}',
             '.sth-results #toptb,.sth-results #ft,.sth-results #scform_tb,.sth-results #quick_sch_menu,.sth-results #scform h1{display:none!important;}',
             '.sth-results .searchform{padding:22px 24px;margin-bottom:18px;border:1px solid #2b394e;border-radius:24px;background:rgba(12,18,30,.9);}',
@@ -1414,52 +1602,85 @@
         tagbar.id = 'sth-results-tagbar';
         const empty = document.createElement('div');
         empty.id = 'sth-results-empty';
-        empty.textContent = '本页没有符合条件的官方发布。可显示全部版块、调整标签筛选，或继续查看下一页。';
         const anchor = rows.length ? rows[0].parentNode : content.querySelector('h2');
         if (!anchor) return;
         anchor.parentNode.insertBefore(toolbar, anchor);
         anchor.parentNode.insertBefore(tagbar, anchor);
         anchor.parentNode.insertBefore(empty, anchor);
-        let showAll = false;
-        let tagsExpanded = false;
-        let tagFilters = readTagFilters();
         function updateResults() {
+            const effectiveFilters = getEffectiveTagFilters();
+            const includeSet = new Set(effectiveFilters.include.map(normalizeTagKey));
             let count = 0;
             let privateCount = 0;
-            const scopedTagLists = [];
+            let otherForumOfficialCount = 0;
+            const scopedItems = [];
             rowData.forEach(function (entry, index) {
                 if (entry.threadId && visitedSet.has(entry.threadId)) entry.row.setAttribute('data-sth-visited', '1');
                 else entry.row.removeAttribute('data-sth-visited');
+                if (entry.link && entry.link.querySelectorAll) {
+                    const tagNodes = entry.link.querySelectorAll('.sth-card-tag[data-card-tag]');
+                    for (let i = 0; i < tagNodes.length; i++) {
+                        const key = normalizeTagKey(tagNodes[i].getAttribute('data-card-tag'));
+                        if (includeSet.has(key)) tagNodes[i].classList.add('is-included');
+                        else tagNodes[i].classList.remove('is-included');
+                    }
+                }
                 const official = isOfficialAuthor(entry.author);
                 if (!official) privateCount += 1;
                 const forumMatched = showAll || matches[index];
-                if (official && forumMatched) scopedTagLists.push(entry.tags);
-                const visible = official && forumMatched && matchesTagFilters(entry.tags, tagFilters, entry.originalTitle);
+                if (official && forumMatched) scopedItems.push(entry);
+                else if (official && !forumMatched) otherForumOfficialCount += 1;
+                const visible = official && forumMatched && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
                 if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
                 else entry.row.setAttribute('data-sth-filtered', '1');
             });
-            const tagbarHtml = renderTagFilterBar(scopedTagLists, tagFilters, {
+            const tagbarHtml = renderTagFilterBar(scopedItems.map(function (item) { return item.tags; }), effectiveFilters, {
                 expanded: tagsExpanded,
                 visibleCount: count,
-                totalCount: scopedTagLists.length,
-                alwaysShowKeywordInput: rows.length > 0
+                totalCount: scopedItems.length,
+                keywordItems: scopedItems,
+                alwaysShowKeywordInput: rows.length > 0,
+                hintText: '点标签仅看（仅本搜索页）· 卡片标签可直接点选 · 点 × 排除与屏蔽词跨页同步'
             });
-            tagbar.innerHTML = tagbarHtml;
+            if (tagbarHtml !== lastTagbarHtml) {
+                const kwDraft = captureInputDraft(tagbar, '[data-block-kw-input]');
+                tagbar.innerHTML = tagbarHtml;
+                lastTagbarHtml = tagbarHtml;
+                restoreInputDraft(tagbar, '[data-block-kw-input]', kwDraft);
+            }
             tagbar.hidden = !tagbarHtml;
+            const hasTagFilter = hasActiveTagFilters(effectiveFilters);
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
                 (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + ' · ' +
                 (showAll ? '全部版块' : '高清中文字幕（含无码高清） / 亚洲有码原创') +
-                (hasActiveTagFilters(tagFilters) ? ' · 已启用标签筛选' : '');
+                (hasTagFilter ? ' · 已启用标签筛选' : '');
             toggle.textContent = showAll ? '仅显示筛选版块' : '显示全部版块';
             toggle.setAttribute('aria-pressed', String(showAll));
+            if (count === 0) {
+                const officialTotal = scopedItems.length + otherForumOfficialCount;
+                const emptyText = officialTotal === 0 && privateCount > 0
+                    ? '本页结果均来自私人用户，已全部屏蔽（' + privateCount + ' 条）。可继续查看下一页。'
+                    : '本页没有符合条件的官方发布。' +
+                        (!showAll && otherForumOfficialCount > 0 ? '其他版块还有 ' + otherForumOfficialCount + ' 条官方发布。' : '可调整标签筛选或继续查看下一页。');
+                const emptyButtons = [
+                    !showAll && otherForumOfficialCount > 0
+                        ? '<button type="button" class="sth-tag-action" data-empty-action="show-all">显示全部版块 (' + otherForumOfficialCount + ')</button>'
+                        : '',
+                    hasTagFilter
+                        ? '<button type="button" class="sth-tag-action sth-tag-clear" data-empty-action="clear-tags">清空标签与屏蔽</button>'
+                        : ''
+                ].filter(Boolean).join('');
+                empty.innerHTML = '<div>' + escapeHtml(emptyText) + '</div>' +
+                    (emptyButtons ? '<div class="sth-empty-actions">' + emptyButtons + '</div>' : '');
+            }
             empty.hidden = count > 0;
         }
         function addKeywordFromInput() {
             const kwInput = tagbar.querySelector('[data-block-kw-input]');
             const value = normalizeText(kwInput ? kwInput.value : '');
             if (!value) return;
-            tagFilters = saveTagFilters(toggleTagFilterState(tagFilters, value, 'add-keyword'));
-            updateResults();
+            if (kwInput) kwInput.value = '';
+            handleTagAction(value, 'add-keyword');
         }
         tagbar.addEventListener('click', function (event) {
             const actionNode = event.target.closest('[data-tag-action]');
@@ -1474,17 +1695,27 @@
                 addKeywordFromInput();
                 return;
             }
-            tagFilters = saveTagFilters(toggleTagFilterState(tagFilters, actionNode.getAttribute('data-tag') || '', action));
-            updateResults();
+            handleTagAction(actionNode.getAttribute('data-tag') || '', action);
         });
         tagbar.addEventListener('keydown', function (event) {
             if (event.key !== 'Enter' || !event.target.closest('[data-block-kw-input]')) return;
             event.preventDefault();
             addKeywordFromInput();
         });
+        empty.addEventListener('click', function (event) {
+            const actionNode = event.target.closest('[data-empty-action]');
+            if (!actionNode) return;
+            const action = actionNode.getAttribute('data-empty-action');
+            if (action === 'show-all') {
+                showAll = true;
+                updateResults();
+            } else if (action === 'clear-tags') {
+                handleTagAction('', 'clear');
+            }
+        });
         toggle.addEventListener('click', function () { showAll = !showAll; updateResults(); });
         watchStoredKey(TAG_FILTER_KEY, function () {
-            tagFilters = readTagFilters();
+            savedTagFilters = readTagFilters();
             updateResults();
         });
         watchStoredKey(VISITED_THREADS_KEY, function () {
@@ -1493,9 +1724,10 @@
         });
         updateResults();
         ensureOfficialAccountsFresh().then(function (result) {
+            if (appStopped) return;
             if (result && result.changed) updateResults();
             resolveAuthorRoles(rowData.map(function (entry) { return entry.author; }), function () {
-                updateResults();
+                if (!appStopped) updateResults();
             });
         });
         const originalLabel = input.getAttribute('aria-label');
@@ -1718,6 +1950,7 @@
                 '.sth-section-title { margin: 0; color: #f6f9ff; font-size: 18px; }',
                 '.sth-tag { display: inline-block; margin-right: 6px; margin-bottom: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
                 '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
+                '.sth-tag-meta { background: rgba(124, 152, 206, 0.2); color: #d6e4ff; border: 1px solid rgba(137, 170, 232, 0.28); font-weight: 700; }',
                 '.sth-tag-copy { border: 0; cursor: pointer; transition: transform .12s ease, background .15s ease; }',
                 '.sth-tag-copy:hover { transform: translateY(-1px); background: #bae0ff; }',
                 '.sth-info-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; color: #c7d6ee; font-size: 14px; line-height: 1.65; }',
@@ -1898,7 +2131,7 @@
             if (title.code) {
                 parts.push('<button type="button" class="sth-tag sth-tag-code sth-tag-copy" data-copy="' + escapeHtml(title.code) + '" title="点击复制番号 ' + escapeHtml(title.code) + '">' + escapeHtml(title.code) + '</button>');
             }
-            parts.push(renderMetadataTags(title.tags, 'sth-tag sth-tag-code'));
+            parts.push(renderMetadataTags(title.tags, 'sth-tag sth-tag-meta'));
             parts.push('<span>' + escapeHtml(title.title) + '</span>');
             return parts.join('');
         }
@@ -2253,6 +2486,7 @@
                 '.sth-tag-category-uncensored { background: #e8d8ff; color: #613599; }',
                 '.sth-tag-hot { background: #ffd9cf; color: #af2f1e; }',
                 '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
+                '.sth-tag-meta { background: rgba(124, 152, 206, 0.2); color: #d6e4ff; border: 1px solid rgba(137, 170, 232, 0.28); font-weight: 700; padding: 1px 8px; }',
                 '.sth-tag-visited { background: rgba(143, 161, 191, 0.22); color: #b7c7df; }',
                 '.sth-title-text { vertical-align: middle; }',
                 '.sth-empty { padding: 42px 18px; border-radius: 20px; border: 1px dashed rgba(125, 145, 186, 0.22); text-align: center; color: #8ea0bf; background: rgba(10, 14, 23, 0.55); }',
@@ -2266,6 +2500,7 @@
             const kwInput = root.querySelector('[data-block-kw-input]');
             const value = normalizeText(kwInput ? kwInput.value : '');
             if (!value) return;
+            if (kwInput) kwInput.value = '';
             state.tagFilters = saveTagFilters(toggleTagFilterState(state.tagFilters, value, 'add-keyword'));
             renderApp(true);
         }
@@ -2327,6 +2562,16 @@
             mountTarget.appendChild(root);
             mountSiteSearch(root);
             root.addEventListener('click', function (event) {
+                const cardTag = event.target.closest('[data-card-tag]');
+                if (cardTag) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const tag = cardTag.getAttribute('data-card-tag') || '';
+                    const action = cardTag.getAttribute('data-card-tag-action') || (event.altKey ? 'exclude' : 'include');
+                    state.tagFilters = saveTagFilters(toggleTagFilterState(state.tagFilters, tag, action));
+                    renderApp(true);
+                    return;
+                }
                 const card = event.target.closest('a.sth-card[data-thread-id]');
                 if (card) {
                     const tid = card.getAttribute('data-thread-id');
@@ -2558,12 +2803,12 @@
             };
         }
 
-        function renderTitle(item, isVisited) {
+        function renderTitle(item, isVisited, includeSet) {
             const pieces = [];
             if (item.category) pieces.push('<span class="sth-tag sth-tag-category sth-tag-category-' + escapeHtml(item.filter) + '">' + escapeHtml(item.category) + '</span>');
             if (item.hot) pieces.push('<span class="sth-tag sth-tag-hot">HOT</span>');
             if (item.code) pieces.push('<span class="sth-tag sth-tag-code">' + escapeHtml(item.code) + '</span>');
-            pieces.push(renderMetadataTags(item.tags, 'sth-tag sth-tag-code'));
+            pieces.push(renderMetadataTags(item.tags, 'sth-tag sth-tag-meta', { interactive: true, includeSet: includeSet }));
             if (isVisited) pieces.push('<span class="sth-tag sth-tag-visited">已读</span>');
             pieces.push('<span class="sth-title-text">' + escapeHtml(item.title) + '</span>');
             return pieces.join('');
@@ -2679,7 +2924,7 @@
             return groups;
         }
 
-        function renderDayGroup(group) {
+        function renderDayGroup(group, includeSet) {
             let unreadCount = 0;
             for (let i = 0; i < group.items.length; i++) {
                 const tid = group.items[i].threadId;
@@ -2703,7 +2948,7 @@
                     return '<a class="sth-card ' + escapeHtml(item.accentClass || '') + (isVisited ? ' is-visited' : '') + '"' +
                         (item.threadId ? ' data-thread-id="' + escapeHtml(item.threadId) + '"' : '') +
                         ' title="' + escapeHtml(item.originalTitle) + '" href="' + escapeHtml(item.href) + '" target="_blank" rel="noreferrer">' +
-                        '<div class="sth-card-title">' + renderTitle(item, isVisited) + '</div>' +
+                        '<div class="sth-card-title">' + renderTitle(item, isVisited, includeSet) + '</div>' +
                         '<div class="sth-card-meta"><span>' + escapeHtml(item.date || '') + '</span>' +
                         (viewsLabel ? '<span class="sth-card-views">' + escapeHtml(viewsLabel) + '</span>' : '') +
                         '</div></a>';
@@ -2757,10 +3002,12 @@
                 });
                 const visibleItems = filterItemsBySearchText(tagFilteredItems, state.searchText);
                 const groups = groupItemsByDate(visibleItems);
+                const includeSet = new Set(state.tagFilters.include.map(normalizeTagKey));
                 const tagBarHtml = renderTagFilterBar(officialItems.map(function (item) { return item.tags; }), state.tagFilters, {
                     expanded: state.tagsExpanded,
                     visibleCount: visibleItems.length,
                     totalCount: officialItems.length,
+                    keywordItems: officialItems,
                     alwaysShowKeywordInput: true
                 });
                 const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited;
@@ -2775,7 +3022,8 @@
                 state.lastRenderedSignature = rawSignature;
                 state.lastRenderKey = renderKey;
                 debugLog('forum render start', { itemCount: visibleItems.length, totalCount: items.length, filter: state.activeFilter, url: location.href });
-                const shouldRestoreSearchFocus = document.activeElement && document.activeElement.matches('#' + APP_ID + ' [data-search]');
+                const searchDraft = captureInputDraft(shell, '[data-search]');
+                const kwDraft = captureInputDraft(shell, '[data-block-kw-input]');
                 const sortLabel = state.listPrefs.sortMode === 'views' ? '排序：按热度' : '排序：按原序';
 
                 shell.innerHTML = [
@@ -2795,7 +3043,7 @@
                     tagBarHtml,
                     '</section>',
                     '<section class="sth-list">',
-                    visibleItems.length ? groups.map(renderDayGroup).join('') : emptyHtml,
+                    visibleItems.length ? groups.map(function (group) { return renderDayGroup(group, includeSet); }).join('') : emptyHtml,
                     '</section>',
                     '<div class="sth-footerbar">',
                     '<span class="sth-shortcut-hint">快捷键：← / → 翻页 · / 本页筛选' +
@@ -2806,13 +3054,17 @@
 
                 document.documentElement.classList.remove('sth-loading');
                 document.documentElement.classList.add('sth-ready');
-                if (shouldRestoreSearchFocus) {
+                if (searchDraft && searchDraft.focused) {
                     const searchInput = shell.querySelector('[data-search]');
-                    if (searchInput) {
+                    if (searchInput && typeof searchInput.focus === 'function') {
                         searchInput.focus();
-                        searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
+                        if (typeof searchInput.setSelectionRange === 'function') {
+                            const len = searchInput.value.length;
+                            searchInput.setSelectionRange(Math.min(searchDraft.start, len), Math.min(searchDraft.end, len));
+                        }
                     }
                 }
+                restoreInputDraft(shell, '[data-block-kw-input]', kwDraft);
             } catch (error) {
                 debugLog('forum render exception', error);
                 revealOriginalPage('sth-loading', 'sth-ready', APP_ID);
@@ -2947,6 +3199,12 @@
             formatViewCount: formatViewCount,
             formatThreadTitle: formatThreadTitle,
             renderMetadataTags: renderMetadataTags,
+            captureInputDraft: captureInputDraft,
+            restoreInputDraft: restoreInputDraft,
+            parseBlockedKeywordInput: parseBlockedKeywordInput,
+            countBlockedKeywordHits: countBlockedKeywordHits,
+            buildSearchEffectiveTagFilters: buildSearchEffectiveTagFilters,
+            applySearchTagFilterAction: applySearchTagFilterAction,
             normalizeAuthorUid: normalizeAuthorUid,
             extractAuthorColor: extractAuthorColor,
             parseOfficialAccounts: parseOfficialAccounts,
