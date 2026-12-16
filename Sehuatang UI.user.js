@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.12.0
+// @version      2.13.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -289,7 +289,8 @@
         const picks = new Map();
         const groups = new Map();
         (entries || []).forEach(function (entry) {
-            const key = entry.code ? ('code:' + entry.code) : ('row:' + (entry.domIndex || 0));
+            if (!entry.code) return;
+            const key = 'code:' + entry.code;
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push(entry);
         });
@@ -636,6 +637,15 @@
         const record = getFreshAuthorRole(data, uid, Date.now());
         if (record) return record.staff === true;
         return false;
+    }
+
+    // Official content is decided by the board first. Author identity is only a fallback
+    // when a row has no board link, so staff submissions in discussion boards stay out.
+    function isOfficialEntry(entry) {
+        if (!entry) return false;
+        const boardId = String(entry.boardId || '');
+        if (boardId) return isOfficialBoardId(boardId);
+        return isOfficialAuthor(entry.author);
     }
 
     function rememberAuthorRole(uid, name, staff, group) {
@@ -2284,7 +2294,7 @@
                     }
                 }
                 const localMatch = entry.code ? localMatches[entry.code] : null;
-                const official = isOfficialAuthor(entry.author) || isOfficialBoardId(entry.boardId);
+                const official = isOfficialEntry(entry);
                 const vrPost = isVrPost(entry, localMatch);
                 if (!official) privateCount += 1;
                 else if (entry.subtitleBoard) subtitleCount += 1;
@@ -2527,13 +2537,16 @@
                 updateResults();
             });
         }
-        ensureOfficialAccountsFresh().then(function (result) {
-            if (appStopped) return;
-            if (result && result.changed) updateResults();
-            resolveAuthorRoles(rowData.map(function (entry) { return entry.author; }), function () {
-                if (!appStopped) updateResults();
+        const fallbackRows = rowData.filter(function (entry) { return !entry.boardId; });
+        if (fallbackRows.length) {
+            ensureOfficialAccountsFresh().then(function (result) {
+                if (appStopped) return;
+                if (result && result.changed) updateResults();
+                resolveAuthorRoles(fallbackRows.map(function (entry) { return entry.author; }), function () {
+                    if (!appStopped) updateResults();
+                });
             });
-        });
+        }
         const originalLabel = input.getAttribute('aria-label');
         cleanupTasks.push(function () {
             if (originalLabel === null) input.removeAttribute('aria-label');
@@ -4150,7 +4163,7 @@
                     }
                 }
                 restoreInputDraft(shell, '[data-block-kw-input]', kwDraft);
-                if (!state.authorLookupStarted && typeof fetch === 'function') {
+                if (!state.authorLookupStarted && typeof fetch === 'function' && !isOfficialBoardHref(location.href)) {
                     state.authorLookupStarted = true;
                     resolveAuthorRoles(rawItems.map(function (item) { return item.author; }), function () {
                         if (!appStopped) renderApp(true);
@@ -4232,7 +4245,7 @@
                 revealOriginalPage('sth-loading', 'sth-ready', APP_ID);
             }
         }, 12000);
-        if (typeof fetch === 'function') {
+        if (typeof fetch === 'function' && !isOfficialBoardHref(location.href)) {
             ensureOfficialAccountsFresh().then(function (result) {
                 if (result && result.changed && !appStopped) renderApp(true);
             });
@@ -4317,6 +4330,7 @@
             isSiteChallengeHtml: isSiteChallengeHtml,
             parseAuthorRoleFromProfileHtml: parseAuthorRoleFromProfileHtml,
             isOfficialAuthor: isOfficialAuthor,
+            isOfficialEntry: isOfficialEntry,
             getSearchRowAuthor: getSearchRowAuthor,
             isAgeGatePage: isAgeGatePage,
             saveAgeGateTarget: saveAgeGateTarget,

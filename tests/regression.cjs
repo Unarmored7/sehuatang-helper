@@ -653,6 +653,11 @@ test('official maintainer identity parsing and author classification', () => {
     assert.equal(api.isOfficialAuthor({ name: '未知作者', uid: '777780', color: '#CC0000' }), false, 'ambiguous color alone cannot grant official status');
     assert.equal(api.isOfficialAuthor(null), false);
 
+    assert.equal(api.isOfficialEntry({ boardId: '37', author: { name: '1231455qq', uid: '3041', color: '' } }), true, 'official board post by legacy author stays official');
+    assert.equal(api.isOfficialEntry({ boardId: '95', author: { name: '82h8oeddq', uid: '560813', color: '#0033ff' } }), false, 'staff contribution in a discussion board is not an official release');
+    assert.equal(api.isOfficialEntry({ boardId: '', author: { name: 'admin', uid: '1', color: '' } }), true, 'missing board link falls back to author identity');
+    assert.equal(api.isOfficialEntry(null), false);
+
     const legacy = fixture('https://sehuatang.org/', {
         'sth-official-accounts': JSON.stringify({
             moderators: [],
@@ -962,4 +967,10 @@ test('search release classification and recommendation prefers native 有码中�
     assert.equal(picks4.get(rawNew).badge, '本页最优 · 无中字');
     assert.equal(picks4.get(rawOld).state, 'dim');
     assert.equal(picks4.get(rawOld).badge, '旧版无中字');
+
+    // Case 5: Posts without a leading release code (e.g. 【投稿】 essays) are never marked as the best pick
+    const storyOnly = { domIndex: 2, code: '', boardId: '95', boardName: '综合讨论区', postDate: '2022-04-17 20:09', originalTitle: '【投稿344】与无声处听"精"雷——ABW-023 凉森铃梦', tags: ['投稿344'] };
+    const picks5 = api.computeSearchRecommendations([rawOld, rawNew, storyOnly]);
+    assert.equal(picks5.has(storyOnly), false, 'code-less post gets no recommendation badge');
+    assert.equal(picks5.get(rawNew).state, 'fallback');
 });
