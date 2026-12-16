@@ -672,6 +672,12 @@ test('official maintainer identity parsing and author classification', () => {
     assert.equal(api.isSubtitleForumHref('https://sehuatang.org/forum.php?mod=forumdisplay&fid=103'), false);
     assert.equal(api.isSubtitleForumHref(''), false);
 
+    assert.equal(api.isOfficialBoardId('37'), true, '亚洲有码原创 is an official release board');
+    assert.equal(api.isOfficialBoardId('103'), true, '高清中文字幕 is an official release board');
+    assert.equal(api.isOfficialBoardId('145'), false, 'subtitle boards are not official release boards');
+    assert.equal(api.isOfficialBoardHref('https://sehuatang.org/forum.php?mod=forumdisplay&fid=37'), true);
+    assert.equal(api.isOfficialBoardHref('https://sehuatang.org/forum-142-1.html'), false, '转帖交流区 is not an official release board');
+
     const authorLink = { textContent: ' 82h8oeddq ', getAttribute: name => name === 'href' ? 'space-uid-560813.html' : null };
     const metaParagraph = { querySelectorAll: sel => sel === 'a[href*="space-uid-"]' ? [authorLink] : [] };
     const row = { querySelectorAll: sel => sel === 'p' ? [{}, metaParagraph] : [] };

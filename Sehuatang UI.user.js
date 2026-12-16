@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.9.0
+// @version      2.10.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -60,6 +60,9 @@
     const STAFF_AUTHOR_COLORS = ['#0033ff', '#ffcc00'];
     // 自提字幕区 / 自译字幕区 / 字幕分享区 (subtitle files only, not video boards).
     const SUBTITLE_FORUM_IDS = ['121', '145', '146'];
+    // 原创BT电影 category boards: every thread here is an official release, even when
+    // posted by a legacy uploader account that is no longer in a staff group.
+    const OFFICIAL_BOARD_IDS = ['2', '36', '37', '38', '39', '103', '104', '107', '148', '151', '152', '160'];
     // Bump when official-account rules change so cached author roles are discarded.
     const OFFICIAL_RULES_VERSION = 2;
     const AGE_GATE_SELECTOR = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
@@ -201,6 +204,14 @@
     function isSubtitleForumHref(href) {
         const id = extractForumId(href);
         return !!id && SUBTITLE_FORUM_IDS.indexOf(id) !== -1;
+    }
+
+    function isOfficialBoardId(fid) {
+        return !!fid && OFFICIAL_BOARD_IDS.indexOf(String(fid)) !== -1;
+    }
+
+    function isOfficialBoardHref(href) {
+        return isOfficialBoardId(extractForumId(href));
     }
 
     function isVrText(text) {
@@ -2215,7 +2226,7 @@
                     }
                 }
                 const localMatch = entry.code ? localMatches[entry.code] : null;
-                const official = isOfficialAuthor(entry.author);
+                const official = isOfficialAuthor(entry.author) || isOfficialBoardId(entry.boardId);
                 const vrPost = isVrPost(entry, localMatch);
                 if (!official) privateCount += 1;
                 else if (entry.subtitleBoard) subtitleCount += 1;
@@ -3686,7 +3697,7 @@
                 category: typeText,
                 hot: hot,
                 author: author,
-                official: isOfficialAuthor(author),
+                official: isOfficialAuthor(author) || isOfficialBoardHref(location.href),
                 date: getThreadDateText(tbody),
                 views: getThreadViewCount(tbody),
                 code: formatted.code || '',
@@ -4164,6 +4175,8 @@
             extractThreadId: extractThreadId,
             extractForumId: extractForumId,
             isSubtitleForumHref: isSubtitleForumHref,
+            isOfficialBoardId: isOfficialBoardId,
+            isOfficialBoardHref: isOfficialBoardHref,
             isVrText: isVrText,
             isVrCode: isVrCode,
             isVrPost: isVrPost,
