@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.7.0
+// @version      2.8.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1338,6 +1338,7 @@
         '.sth-tag-local-owned { background: rgba(56, 189, 152, 0.22); color: #bdfbe7; border: 1px solid rgba(103, 228, 192, 0.48); }',
         '.sth-tag-local-upgrade { background: rgba(255, 190, 118, 0.24); color: #ffe3bf; border: 1px solid rgba(255, 190, 118, 0.62); }',
         '.sth-tag-local-wanted { background: rgba(235, 87, 114, 0.24); color: #ffd9e0; border: 1px solid rgba(255, 125, 148, 0.66); }',
+        '.sth-tag-local-downloading { background: rgba(56, 189, 248, 0.22); color: #d5f3ff; border: 1px solid rgba(124, 199, 255, 0.62); }',
         '.sth-tag-local-missing { background: rgba(143, 161, 191, 0.14); color: #a9bbd8; border: 1px solid rgba(143, 161, 191, 0.3); }',
         '.sth-tag-local-ignored { background: rgba(100, 116, 139, 0.18); color: #8c9db5; border: 1px solid rgba(100, 116, 139, 0.35); }',
         '.sth-tag-local-type { background: rgba(199, 146, 255, 0.2); color: #e9d5ff; border: 1px solid rgba(199, 146, 255, 0.45); font-weight: 700; }',
@@ -1349,6 +1350,15 @@
         '.sth-local-banner.is-owned { border-color: rgba(103, 228, 192, 0.45); background: rgba(56, 189, 152, 0.08); }',
         '.sth-local-banner.is-upgrade { border-color: rgba(255, 190, 118, 0.55); background: rgba(255, 190, 118, 0.09); }',
         '.sth-local-banner.is-wanted { border-color: rgba(255, 125, 148, 0.55); background: rgba(235, 87, 114, 0.09); }',
+        '.sth-local-banner.is-downloading { border-color: rgba(124, 199, 255, 0.58); background: rgba(56, 189, 248, 0.1); }',
+        '.sth-push-xunlei { border-color: rgba(103, 228, 192, 0.45); background: linear-gradient(135deg, rgba(124, 199, 255, 0.24), rgba(103, 228, 192, 0.24)); color: #ecfff9; font-weight: 700; }',
+        '.sth-push-xunlei:hover:not(:disabled) { border-color: rgba(103, 228, 192, 0.78); background: linear-gradient(135deg, rgba(124, 199, 255, 0.36), rgba(103, 228, 192, 0.36)); }',
+        '.sth-push-xunlei:disabled { opacity: 0.72; cursor: wait; }',
+        '.sth-push-xunlei.is-done { border-color: rgba(103, 228, 192, 0.72); background: rgba(56, 189, 152, 0.26); color: #c8fff0; cursor: default; }',
+        '.sth-push-xunlei.is-err { border-color: rgba(255, 125, 148, 0.62); background: rgba(235, 87, 114, 0.22); color: #ffd6dd; }',
+        '.sth-push-msg { grid-column: 1 / -1; margin-top: 2px; font-size: 12px; color: #9cefd7; word-break: break-word; }',
+        '.sth-push-msg.is-err { color: #ffb3c1; }',
+        '.sth-push-msg[hidden], .sth-push-xunlei[hidden] { display: none !important; }',
         '.sth-local-banner-files { color: #9cacbf; font-size: 12px; margin-top: 4px; word-break: break-all; }',
         '.sth-local-banner-cat { color: #c7dcf8; font-size: 12px; margin-top: 5px; }',
         '#sth-thread-local[hidden], #sth-results-catalog[hidden], #sth-results-toolbar button[hidden] { display: none !important; }',
@@ -1469,10 +1479,13 @@
     function renderLocalStatusBadge(match) {
         if (!match || !match.status || !match.badge) return '';
         const cat = match.catalog || null;
-        const isWantedSolo = match.status === 'missing' && !!cat && cat.workType === 'solo';
-        const status = isWantedSolo
-            ? 'wanted'
-            : (match.status === 'owned' || match.status === 'upgrade' || match.status === 'ignored' ? match.status : 'missing');
+        const isDownloading = match.badge === '下载中' || match.badge === '待刮削';
+        const isWantedSolo = !isDownloading && match.status === 'missing' && !!cat && cat.workType === 'solo';
+        const status = isDownloading
+            ? 'downloading'
+            : (isWantedSolo
+                ? 'wanted'
+                : (match.status === 'owned' || match.status === 'upgrade' || match.status === 'ignored' ? match.status : 'missing'));
         const tooltip = formatLocalLibTooltip(match);
         const parts = [];
         parts.push('<span class="sth-tag-local sth-tag-local-' + status + '"' +
@@ -1545,14 +1558,23 @@
             '</div>' + chipsHtml;
     }
 
-    function localLibRequest(method, path, body, config) {
+    function localLibRequestDetailed(method, path, body, config, timeoutMs) {
         const cfg = normalizeLocalLibConfig(config || readLocalLibConfig());
-        if (!cfg.enabled || !cfg.url) return Promise.resolve(null);
+        if (!cfg.enabled || !cfg.url) return Promise.resolve({ ok: false, status: 0, data: null, error: '未配置本地媒体库' });
         const url = cfg.url + path;
         const headers = { 'Accept': 'application/json' };
         if (body !== undefined && body !== null) headers['Content-Type'] = 'application/json';
         if (cfg.token) headers['X-API-Token'] = cfg.token;
         const data = body !== undefined && body !== null ? JSON.stringify(body) : undefined;
+        const timeout = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 6000;
+
+        function parseErrorText(text, status) {
+            try {
+                const parsed = JSON.parse(text || '{}');
+                if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+            } catch (err) {}
+            return 'HTTP ' + status;
+        }
 
         if (typeof GM_xmlhttpRequest === 'function') {
             return new Promise(function (resolve) {
@@ -1562,31 +1584,56 @@
                         url: url,
                         headers: headers,
                         data: data,
-                        timeout: 6000,
+                        timeout: timeout,
                         onload: function (resp) {
                             if (resp.status >= 200 && resp.status < 300) {
-                                try { resolve(JSON.parse(resp.responseText || 'null')); }
-                                catch (err) { resolve(null); }
+                                try { resolve({ ok: true, status: resp.status, data: JSON.parse(resp.responseText || 'null'), error: '' }); }
+                                catch (err) { resolve({ ok: false, status: resp.status, data: null, error: '响应 JSON 解析失败' }); }
                             } else {
                                 debugLog('local library HTTP error', { status: resp.status, url: url });
-                                resolve(null);
+                                resolve({ ok: false, status: resp.status, data: null, error: parseErrorText(resp.responseText, resp.status) });
                             }
                         },
-                        onerror: function () { resolve(null); },
-                        ontimeout: function () { resolve(null); }
+                        onerror: function () { resolve({ ok: false, status: 0, data: null, error: '无法连接到本地媒体库服务' }); },
+                        ontimeout: function () { resolve({ ok: false, status: 0, data: null, error: '请求超时，请检查本地服务或迅雷状态' }); }
                     });
                 } catch (error) {
                     debugLog('local library GM_xmlhttpRequest error', error);
-                    resolve(null);
+                    resolve({ ok: false, status: 0, data: null, error: '请求发起失败' });
                 }
             });
         }
         if (typeof fetch === 'function') {
             return fetch(url, { method: method, headers: headers, body: data })
-                .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
-                .catch(function () { return null; });
+                .then(function (resp) {
+                    return resp.text().then(function (text) {
+                        if (resp.ok) {
+                            try { return { ok: true, status: resp.status, data: JSON.parse(text || 'null'), error: '' }; }
+                            catch (err) { return { ok: false, status: resp.status, data: null, error: '响应 JSON 解析失败' }; }
+                        }
+                        return { ok: false, status: resp.status, data: null, error: parseErrorText(text, resp.status) };
+                    });
+                })
+                .catch(function () { return { ok: false, status: 0, data: null, error: '无法连接到本地媒体库服务' }; });
         }
-        return Promise.resolve(null);
+        return Promise.resolve({ ok: false, status: 0, data: null, error: '当前环境不支持跨域请求' });
+    }
+
+    function localLibRequest(method, path, body, config) {
+        return localLibRequestDetailed(method, path, body, config, 6000).then(function (res) {
+            return res && res.ok ? res.data : null;
+        });
+    }
+
+    function pushMagnetToXunlei(payload, config) {
+        const body = {
+            code: payload && payload.code ? payload.code : '',
+            magnet: payload && payload.magnet ? payload.magnet : '',
+            threadUrl: payload && payload.threadUrl ? payload.threadUrl : '',
+            threadTitle: payload && payload.threadTitle ? payload.threadTitle : ''
+        };
+        if (!body.magnet) return Promise.resolve({ ok: false, status: 0, data: null, error: '缺少下载链接' });
+        return localLibRequestDetailed('POST', '/api/v1/xunlei/push', body, config, 45000);
     }
 
     function lookupLocalLibrary(items, config, query) {
@@ -2409,6 +2456,7 @@
         const STYLE_ID = 'sth-thread-style';
         let currentImages = [];
         let lightboxIndex = -1;
+        let currentThreadContext = { code: '', originalTitle: '', refreshLocal: null };
 
         function ensureStyles() {
             if (document.getElementById(STYLE_ID)) return;
@@ -2551,6 +2599,56 @@
                     });
                     return;
                 }
+                const pushButton = event.target.closest('[data-push-xunlei]');
+                if (pushButton) {
+                    if (pushButton.disabled || pushButton.classList.contains('is-done')) return;
+                    const magnet = pushButton.getAttribute('data-push-xunlei') || '';
+                    if (!magnet) return;
+                    const card = pushButton.closest('.sth-magnet');
+                    const msgNode = card ? card.querySelector('.sth-push-msg') : null;
+                    pushButton.disabled = true;
+                    pushButton.classList.remove('is-err');
+                    pushButton.textContent = '校验推送中...';
+                    if (msgNode) {
+                        msgNode.hidden = true;
+                        msgNode.classList.remove('is-err');
+                        msgNode.textContent = '';
+                    }
+                    pushMagnetToXunlei({
+                        code: currentThreadContext.code,
+                        magnet: magnet,
+                        threadUrl: location.href,
+                        threadTitle: currentThreadContext.originalTitle
+                    }).then(function (res) {
+                        if (appStopped) return;
+                        if (res && res.ok) {
+                            const devName = res.data && res.data.device && res.data.device.name ? res.data.device.name : '在线设备';
+                            const fileName = res.data && res.data.check && res.data.check.fileName ? res.data.check.fileName : (currentThreadContext.code || '任务');
+                            pushButton.textContent = '已推迅雷 ✓';
+                            pushButton.classList.add('is-done');
+                            pushButton.title = '已推送至 ' + devName + '：' + fileName;
+                            if (msgNode) {
+                                msgNode.textContent = '已推送至迅雷（' + devName + '）：' + fileName;
+                                msgNode.hidden = false;
+                            }
+                            if (typeof currentThreadContext.refreshLocal === 'function') {
+                                currentThreadContext.refreshLocal();
+                            }
+                        } else {
+                            const errMsg = (res && res.error) ? res.error : '推送失败';
+                            pushButton.disabled = false;
+                            pushButton.classList.add('is-err');
+                            pushButton.textContent = '推送失败（重试）';
+                            pushButton.title = errMsg;
+                            if (msgNode) {
+                                msgNode.textContent = '推送失败：' + errMsg;
+                                msgNode.classList.add('is-err');
+                                msgNode.hidden = false;
+                            }
+                        }
+                    });
+                    return;
+                }
                 const galleryItem = event.target.closest('[data-gallery-index]');
                 if (galleryItem) {
                     event.preventDefault();
@@ -2630,17 +2728,24 @@
             }).join('') + '</div>';
         }
 
-        function renderDownloads(links) {
+        function renderDownloads(links, showXunlei) {
             if (!links.length) return '<div class="sth-empty">未识别到磁力或下载链接</div>';
             return '<div class="sth-magnet-list">' + links.map(function (item) {
                 const isMagnet = /^magnet:\?/i.test(item);
                 const openAttr = isMagnet ? '' : ' target="_blank" rel="noreferrer"';
+                const canPush = showXunlei && /^(?:magnet:|https?:\/\/|ed2k:\/\/|thunder:\/\/)/i.test(item);
+                const pushBtn = canPush
+                    ? '<button type="button" class="sth-copy sth-push-xunlei" data-push-xunlei="' + escapeHtml(item) + '" title="通过本地媒体库服务校验并推送到迅雷远程下载">推送迅雷</button>'
+                    : '';
                 return '<div class="sth-magnet">' +
                     '<pre class="sth-magnet-code">' + escapeHtml(item) + '</pre>' +
                     '<div class="sth-magnet-actions">' +
+                    pushBtn +
                     '<button type="button" class="sth-copy" data-copy="' + escapeHtml(item) + '">复制</button>' +
                     '<a class="sth-copy" href="' + escapeHtml(item) + '"' + openAttr + '>打开</a>' +
-                    '</div></div>';
+                    '</div>' +
+                    (canPush ? '<div class="sth-push-msg" hidden></div>' : '') +
+                    '</div>';
             }).join('') + '</div>';
         }
 
@@ -2713,26 +2818,34 @@
                 if (postDate) metaParts.push('发布时间：' + postDate);
                 if (images.length) metaParts.push('预览图 ' + images.length + ' 张（点击可放大）');
                 if (title.code) metaParts.push('点击番号可一键复制');
+                const localLibConfig = readLocalLibConfig();
+                const hasLocalLib = !!(localLibConfig.enabled && localLibConfig.url);
+                currentThreadContext = { code: title.code || '', originalTitle: title.originalTitle || rawTitle, refreshLocal: null };
                 shell.innerHTML = [
                     '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="' + escapeHtml(getForumListUrl()) + '">返回列表</a></div></div>' +
                     (metaParts.length ? '<div class="sth-thread-meta">' + escapeHtml(metaParts.join(' · ')) + '</div>' : '') +
                     '<div id="sth-thread-local" hidden></div>' +
                     '</section>',
                     infoPanel,
-                    '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">下载链接</h3>' + copyAllButton + '</div>' + renderDownloads(downloadLinks) + '</section>',
+                    '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">下载链接</h3>' + copyAllButton + '</div>' + renderDownloads(downloadLinks, hasLocalLib) + '</section>',
                     '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">预览图片</h3></div>' + renderGallery(images) + '</section>'
                 ].join('');
                 finishRender();
-                const localLibConfig = readLocalLibConfig();
-                if (localLibConfig.enabled && localLibConfig.url && title.code) {
+                if (hasLocalLib && title.code) {
                     const localBanner = shell.querySelector('#sth-thread-local');
                     const refreshThreadLocal = function () {
                         lookupLocalLibrary([{ code: title.code, tags: title.tags, title: title.title }], localLibConfig).then(function (resp) {
                             if (appStopped || !localBanner || !resp || !resp.results) return;
+                            if (resp.xunleiEnabled === false) {
+                                shell.querySelectorAll('[data-push-xunlei]').forEach(function (node) { node.hidden = true; });
+                            }
                             const match = resp.results[title.code];
                             if (!match) return;
-                            const isWanted = match.status === 'missing' && match.catalog && match.catalog.workType === 'solo';
-                            const cls = match.status === 'owned' ? ' is-owned' : (match.status === 'upgrade' ? ' is-upgrade' : (isWanted ? ' is-wanted' : ''));
+                            const isDownloading = match.badge === '下载中' || match.badge === '待刮削';
+                            const isWanted = !isDownloading && match.status === 'missing' && match.catalog && match.catalog.workType === 'solo';
+                            const cls = isDownloading
+                                ? ' is-downloading'
+                                : (match.status === 'owned' ? ' is-owned' : (match.status === 'upgrade' ? ' is-upgrade' : (isWanted ? ' is-wanted' : '')));
                             const catalogMetaLine = match.catalog ? formatCatalogMetaLine(match.catalog) : '';
                             const catalogHtml = catalogMetaLine
                                 ? '<div class="sth-local-banner-cat">官方目录：' + escapeHtml(catalogMetaLine) + '</div>'
@@ -2767,6 +2880,7 @@
                             }
                         });
                     };
+                    currentThreadContext.refreshLocal = refreshThreadLocal;
                     refreshThreadLocal();
                 }
                 return true;
@@ -3874,6 +3988,8 @@
             renderLocalStatusBadge: renderLocalStatusBadge,
             renderMatchedCatalogPanel: renderMatchedCatalogPanel,
             shouldHideByLocalStatus: shouldHideByLocalStatus,
+            localLibRequestDetailed: localLibRequestDetailed,
+            pushMagnetToXunlei: pushMagnetToXunlei,
             mountSiteSearch: mountSiteSearch,
             isSearchRestrictedTime: isSearchRestrictedTime,
             installSearchCooldown: installSearchCooldown,
