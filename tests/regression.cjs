@@ -326,22 +326,6 @@ test('server warning starts one conservative countdown without resetting on relo
     assert.equal(reloaded.label.textContent, '等待 100 秒');
 });
 
-test('search filtering checks forum identity instead of title keywords', () => {
-    const f = fixture('https://sehuatang.org/search.php?mod=forum');
-    for (const [href, expected] of [
-        ['forum-103-1.html', true], ['forum.php?mod=forumdisplay&fid=103', true],
-        ['forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=481', true],
-        ['forum.php?typeid=481&fid=103&mod=forumdisplay', true],
-        ['forum.php?mod=forumdisplay&fid=103&typeid=480', true],
-        ['forum.php?mod=forumdisplay&fid=166&typeid=481', false],
-        ['forum.php?mod=forumdisplay&typeid=481', false],
-        ['forum-481-1.html', false],
-        ['forum-166-1.html', false], ['forum-143-1.html', false],
-        ['forum-37-1.html', true], ['forum.php?mod=forumdisplay&fid=37', true], ['forum-370-1.html', false], ['forum-1030-1.html', false],
-        ['https://example.com/forum-103-1.html', false], ['javascript:void(0)', false]
-    ]) assert.equal(f.exports.isPreferredSearchForum(href), expected, href);
-});
-
 test('page toggle switches in place repeatedly without reload and cleans GM listeners', () => {
     const preferences = {};
     const f = fixture('https://sehuatang.org/forum-103-1.html', preferences);

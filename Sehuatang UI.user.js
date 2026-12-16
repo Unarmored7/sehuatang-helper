@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.5.1
+// @version      2.6.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1764,19 +1764,6 @@
     // Search Results Page Enhancement
     // -------------------------------------------------------------------------
 
-    function isPreferredSearchForum(href) {
-        try {
-            const url = new URL(href, location.href);
-            if (url.hostname !== location.hostname) return false;
-            const match = url.pathname.match(/^\/forum-(\d+)-\d+\.html$/);
-            const id = match ? match[1] : (url.pathname === '/forum.php' ? url.searchParams.get('fid') : '');
-            // 高清中文字幕 includes 无码高清 (typeid=481) and 有码高清 (typeid=480).
-            // Search results may omit typeid, so retain the parent forum as well.
-            if (id === '103') return true;
-            return id === '37';
-        } catch (error) { return false; }
-    }
-
     function handlePendingSearchQuery() {
         const pendingQuery = extractPendingSearchQuery(location.hash);
         if (!pendingQuery) return false;
@@ -1814,7 +1801,6 @@
             return !!row.querySelector('h3 a');
         });
         let visitedSet = readVisitedThreads();
-        let showAll = false;
         let tagsExpanded = false;
         let savedTagFilters = readTagFilters();
         let localTagState = { include: [], mode: 'any' };
@@ -1883,11 +1869,6 @@
                 originalTitle: originalTitle
             };
         });
-        const matches = rows.map(function (row) {
-            return Array.from(row.querySelectorAll('p a[href]')).some(function (link) {
-                return isPreferredSearchForum(link.href);
-            });
-        });
         const style = document.createElement('style');
         style.id = 'sth-results-style';
         style.textContent = [
@@ -1945,12 +1926,9 @@
         const hideNonSoloBtn = document.createElement('button');
         hideNonSoloBtn.type = 'button';
         hideNonSoloBtn.hidden = !(localLibConfig.enabled && localLibConfig.url);
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
         toolbarActions.appendChild(localConfigBtn);
         toolbarActions.appendChild(hideOwnedBtn);
         toolbarActions.appendChild(hideNonSoloBtn);
-        toolbarActions.appendChild(toggle);
         toolbar.appendChild(summary);
         toolbar.appendChild(toolbarActions);
         const catalogPanel = document.createElement('div');
@@ -1978,9 +1956,8 @@
             let privateCount = 0;
             let hiddenOwnedCount = 0;
             let hiddenNonSoloCount = 0;
-            let otherForumOfficialCount = 0;
             const scopedItems = [];
-            rowData.forEach(function (entry, index) {
+            rowData.forEach(function (entry) {
                 if (entry.threadId && visitedSet.has(entry.threadId)) entry.row.setAttribute('data-sth-visited', '1');
                 else entry.row.removeAttribute('data-sth-visited');
                 if (entry.link && entry.link.querySelectorAll) {
@@ -1998,15 +1975,13 @@
                 }
                 const official = isOfficialAuthor(entry.author);
                 if (!official) privateCount += 1;
-                const forumMatched = showAll || matches[index];
-                if (official && forumMatched) scopedItems.push(entry);
-                else if (official && !forumMatched) otherForumOfficialCount += 1;
+                if (official) scopedItems.push(entry);
                 const localMatch = entry.code ? localMatches[entry.code] : null;
                 const hiddenByOwned = localLibConfig.enabled && shouldHideByLocalStatus(localMatch, hideOwned, false);
                 const hiddenByNonSolo = localLibConfig.enabled && !hiddenByOwned && shouldHideByLocalStatus(localMatch, false, hideNonSolo);
-                if (official && forumMatched && hiddenByOwned) hiddenOwnedCount += 1;
-                if (official && forumMatched && hiddenByNonSolo) hiddenNonSoloCount += 1;
-                const visible = official && forumMatched && !hiddenByOwned && !hiddenByNonSolo && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
+                if (official && hiddenByOwned) hiddenOwnedCount += 1;
+                if (official && hiddenByNonSolo) hiddenNonSoloCount += 1;
+                const visible = official && !hiddenByOwned && !hiddenByNonSolo && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
                 if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
                 else entry.row.setAttribute('data-sth-filtered', '1');
             });
@@ -2035,8 +2010,7 @@
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
                 (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') +
                 (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') +
-                (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : '') + ' · ' +
-                (showAll ? '全部版块' : '高清中文字幕（含无码高清） / 亚洲有码原创') +
+                (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : '') +
                 (hasTagFilter ? ' · 已启用标签筛选' : '') + localSummary;
             hideOwnedBtn.textContent = hideOwned ? '显示已入库' : '隐藏已入库';
             hideOwnedBtn.className = hideOwned ? 'is-subtle-active' : '';
@@ -2057,18 +2031,11 @@
                 localConfigBtn.className = localMeta ? 'sth-local-btn-ok' : '';
                 localConfigBtn.title = '已连接 ' + localLibConfig.url + ' · 点击打开管理面板，Alt+点击修改配置';
             }
-            toggle.textContent = showAll ? '仅显示筛选版块' : '显示全部版块';
-            toggle.setAttribute('aria-pressed', String(showAll));
             if (count === 0) {
-                const officialTotal = scopedItems.length + otherForumOfficialCount;
-                const emptyText = officialTotal === 0 && privateCount > 0
+                const emptyText = scopedItems.length === 0 && privateCount > 0
                     ? '本页结果均来自私人用户，已全部屏蔽（' + privateCount + ' 条）。可继续查看下一页。'
-                    : '本页没有符合条件的官方发布。' +
-                        (!showAll && otherForumOfficialCount > 0 ? '其他版块还有 ' + otherForumOfficialCount + ' 条官方发布。' : '可调整筛选条件或继续查看下一页。');
+                    : '本页没有符合条件的官方发布。可调整筛选条件或继续查看下一页。';
                 const emptyButtons = [
-                    !showAll && otherForumOfficialCount > 0
-                        ? '<button type="button" class="sth-tag-action" data-empty-action="show-all">显示全部版块 (' + otherForumOfficialCount + ')</button>'
-                        : '',
                     hiddenOwnedCount > 0
                         ? '<button type="button" class="sth-tag-action" data-empty-action="show-owned">显示已入库 (' + hiddenOwnedCount + ')</button>'
                         : '',
@@ -2115,10 +2082,7 @@
             const actionNode = event.target.closest('[data-empty-action]');
             if (!actionNode) return;
             const action = actionNode.getAttribute('data-empty-action');
-            if (action === 'show-all') {
-                showAll = true;
-                updateResults();
-            } else if (action === 'show-owned') {
+            if (action === 'show-owned') {
                 hideOwned = false;
                 updateResults();
             } else if (action === 'show-non-solo') {
@@ -2186,7 +2150,6 @@
             saveListPrefs({ sortMode: prefs.sortMode, hideVisited: prefs.hideVisited, hideOwned: hideOwned, hideNonSolo: hideNonSolo });
             updateResults();
         });
-        toggle.addEventListener('click', function () { showAll = !showAll; updateResults(); });
         watchStoredKey(TAG_FILTER_KEY, function () {
             savedTagFilters = readTagFilters();
             updateResults();
@@ -3871,7 +3834,6 @@
             mountSiteSearch: mountSiteSearch,
             isSearchRestrictedTime: isSearchRestrictedTime,
             installSearchCooldown: installSearchCooldown,
-            isPreferredSearchForum: isPreferredSearchForum,
             extractMagnetInfoHash: extractMagnetInfoHash,
             extractMagnets: extractMagnets,
             extractDownloadLinks: extractDownloadLinks,
