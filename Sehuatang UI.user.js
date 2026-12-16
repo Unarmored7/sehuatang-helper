@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.8.1
+// @version      1.8.2
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -153,9 +153,13 @@
     }
 
     function isAgeGatePage() {
-        const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn');
+        const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn, .enter-btn');
+        if (!entry) return false;
         const text = normalizeText(document.body ? document.body.textContent : document.documentElement.textContent);
-        return !!entry && /满18岁，请点此进入|if you are over 18|警告\s*\/\s*warning/i.test(text);
+        const entryText = normalizeText(entry.textContent);
+        const isLegacyGate = /满18岁，请点此进入|if you are over 18|警告\s*\/\s*warning/i.test(text);
+        const isVisitGate = /您即将访问\s*\/\s*you are about to visit/i.test(text) || /确认访问\s*\/\s*continue/i.test(entryText);
+        return isLegacyGate || isVisitGate;
     }
 
     function saveAgeGateTarget() {
@@ -184,11 +188,27 @@
         }
     }
 
+    function clearAgeGateTargetIfMatched() {
+        try {
+            const raw = window.sessionStorage.getItem(AGE_GATE_TARGET_KEY);
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (!parsed || !parsed.href || parsed.href === location.href || Date.now() - parsed.savedAt > AGE_GATE_TARGET_TTL) {
+                window.sessionStorage.removeItem(AGE_GATE_TARGET_KEY);
+            }
+        } catch (error) {
+            debugLog('failed to clear age gate target', error);
+        }
+    }
+
     function clickAgeGateEntry() {
-        const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn');
+        const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn, .enter-btn');
         if (!entry) return false;
         saveAgeGateTarget();
-        debugLog('age gate detected, auto click entry', { url: location.href, href: entry.href });
+        debugLog('age gate detected, auto click entry', {
+            url: location.href,
+            href: entry.href || (typeof entry.getAttribute === 'function' ? entry.getAttribute('href') : '') || ''
+        });
         enhancementTimeout(function () {
             if (UI_ENABLED && entry.isConnected && isAgeGatePage()) entry.click();
         }, AGE_GATE_CLICK_DELAY);
@@ -198,11 +218,12 @@
     let stopAgeGateWatch = null;
     function watchAgeGate(skipInitialClick) {
         if (stopAgeGateWatch) return;
-        let lastEntry = skipInitialClick ? document.querySelector('a.enter-btn') : null;
+        const selector = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
+        let lastEntry = skipInitialClick ? document.querySelector(selector) : null;
         function check() {
             if (!UI_ENABLED) return;
             if (!isAgeGatePage()) { lastEntry = null; return; }
-            const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn');
+            const entry = document.querySelector(selector);
             if (entry === lastEntry) return;
             lastEntry = entry;
             clickAgeGateEntry();
@@ -588,6 +609,7 @@
         if (!UI_ENABLED) return;
         watchAgeGate(localToggle === true);
         if (isAgeGatePage()) return;
+        if (!isHomePage) clearAgeGateTargetIfMatched();
         installSearchCooldown();
         if (location.pathname === '/search.php') {
             const searchUrl = new URL(location.href);

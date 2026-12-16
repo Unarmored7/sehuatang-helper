@@ -336,6 +336,73 @@ test('age gate watcher handles later appearances and idle-tab resume without rep
     assert.equal(Object.keys(events).length, 0);
 });
 
+test('age gate detector supports new visit confirmation div and legacy warning link', () => {
+    const start = source.indexOf('    function isAgeGatePage()');
+    const end = source.indexOf('    let stopAgeGateWatch', start);
+    function runGate(pageText, entryNode, href = 'https://sehuatang.org/forum-103-1.html') {
+        const timers = [];
+        const storage = new Map();
+        const selectors = [];
+        const document = {
+            body: { textContent: pageText },
+            documentElement: { textContent: pageText },
+            querySelector(selector) {
+                selectors.push(selector);
+                if (!entryNode) return null;
+                const matchesAnchor = selector.split(',').some(part => part.trim().startsWith('a.enter-btn')) && entryNode.tagName === 'A';
+                const matchesAny = selector.split(',').some(part => part.trim() === '.enter-btn') && entryNode.hasEnterBtn;
+                return (matchesAnchor || matchesAny) ? entryNode : null;
+            }
+        };
+        const window = {
+            sessionStorage: {
+                getItem: key => storage.has(key) ? storage.get(key) : null,
+                setItem: (key, value) => storage.set(key, value),
+                removeItem: key => storage.delete(key)
+            }
+        };
+        const context = vm.createContext({
+            UI_ENABLED: true,
+            AGE_GATE_TARGET_KEY: 'sth-age-gate-target',
+            AGE_GATE_CLICK_DELAY: 150,
+            AGE_GATE_TARGET_TTL: 30000,
+            document,
+            window,
+            location: { href },
+            normalizeText: value => (value || '').replace(/\s+/g, ' ').trim(),
+            debugLog() {},
+            enhancementTimeout(fn, delay) { timers.push({ fn, delay }); }
+        });
+        vm.runInContext(source.slice(start, end), context);
+        return { context, timers, storage, selectors };
+    }
+
+    let clicked = 0;
+    const visitEntry = { tagName: 'DIV', hasEnterBtn: true, isConnected: true, textContent: '确认访问 / Continue', click() { clicked++; } };
+    const visit = runGate('您即将访问 / You are about to visit SEHUATANG.ORG 确认访问 / Continue', visitEntry);
+    assert.equal(visit.context.isAgeGatePage(), true);
+    assert.equal(visit.context.clickAgeGateEntry(), true);
+    assert.equal(visit.timers.length, 1);
+    assert.equal(visit.timers[0].delay, 150);
+    visit.timers[0].fn();
+    assert.equal(clicked, 1);
+    assert.ok(visit.storage.has('sth-age-gate-target'));
+    visit.context.clearAgeGateTargetIfMatched();
+    assert.equal(visit.storage.has('sth-age-gate-target'), false);
+
+    let legacyClicked = 0;
+    const legacyEntry = { tagName: 'A', hasEnterBtn: true, href: 'https://sehuatang.org/', isConnected: true, textContent: '满18岁，请点此进入', click() { legacyClicked++; } };
+    const legacy = runGate('警告 / Warning 满18岁，请点此进入', legacyEntry);
+    assert.equal(legacy.context.isAgeGatePage(), true);
+    assert.equal(legacy.context.clickAgeGateEntry(), true);
+    legacy.timers[0].fn();
+    assert.equal(legacyClicked, 1);
+
+    const unrelatedEntry = { tagName: 'DIV', hasEnterBtn: true, isConnected: true, textContent: '提交', click() { throw new Error('must not click'); } };
+    assert.equal(runGate('高清中文字幕 帖子列表', unrelatedEntry).context.isAgeGatePage(), false);
+    assert.equal(runGate('您即将访问 / You are about to visit SEHUATANG.ORG', null).context.isAgeGatePage(), false);
+});
+
 test('conservative title parsing preserves names, descriptions and useful metadata', () => {
     const context = vm.createContext({});
     const start = source.indexOf('    function normalizeText');
