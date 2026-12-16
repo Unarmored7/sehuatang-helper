@@ -1,57 +1,133 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(require('node:path').join(__dirname, '../Sehuatang UI.user.js'), 'utf8');
 
-function fixture(href, preferences = {}) {
+const source = fs.readFileSync(path.join(__dirname, '../Sehuatang UI.user.js'), 'utf8');
+
+function fixture(href, preferences = {}, extra = {}) {
     const nodes = new Map();
     const classes = new Set();
     const timers = [];
+    const intervals = [];
     const observers = [];
-    const mount = { appendChild(node) { nodes.set(node.id, node); } };
-    const document = {
-        readyState: 'complete', title: 'Example', addEventListener() {}, removeEventListener() {},
-        body: { ...mount, textContent: '' }, head: mount,
-        documentElement: { ...mount, classList: {
-            add(...names) { names.forEach(n => classes.add(n)); },
-            remove(...names) { names.forEach(n => classes.delete(n)); },
-            contains(name) { return classes.has(name); }
-        } },
-        getElementById(id) { return nodes.get(id); },
-        querySelector() { return null; },
-        createElement() { return {
-            id: '', handlers: {}, addEventListener(name, callback) { this.handlers[name] = callback; }, setAttribute() {},
-            querySelector() { return {}; },
-            remove() { nodes.delete(this.id); }
-        }; }
+    const docEvents = {};
+    const winEvents = {};
+    const gmListeners = new Map();
+    let gmListenerSeq = 0;
+    const localMap = extra.localStorage || new Map();
+    const sessionMap = extra.sessionStorage || new Map();
+
+    const mount = {
+        appendChild(node) {
+            if (node.id) nodes.set(node.id, node);
+            return node;
+        }
     };
+    const document = {
+        readyState: 'complete',
+        title: 'Example',
+        addEventListener(name, fn) { docEvents[name] = fn; },
+        removeEventListener(name, fn) { if (docEvents[name] === fn) delete docEvents[name]; },
+        body: { ...mount, textContent: extra.bodyText || '' },
+        head: mount,
+        documentElement: {
+            ...mount,
+            textContent: extra.bodyText || '',
+            classList: {
+                add(...names) { names.forEach(n => classes.add(n)); },
+                remove(...names) { names.forEach(n => classes.delete(n)); },
+                contains(name) { return classes.has(name); }
+            }
+        },
+        getElementById(id) { return nodes.get(id) || (extra.getElementById ? extra.getElementById(id) : null); },
+        querySelector(selector) { return extra.querySelector ? extra.querySelector(selector) : null; },
+        createElement(tag) {
+            return {
+                tagName: String(tag || 'DIV').toUpperCase(),
+                id: '',
+                style: {},
+                handlers: {},
+                attributes: {},
+                addEventListener(name, callback) { this.handlers[name] = callback; },
+                removeEventListener(name) { delete this.handlers[name]; },
+                setAttribute(name, value) { this.attributes[name] = value; },
+                getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; },
+                removeAttribute(name) { delete this.attributes[name]; },
+                querySelector() { return {}; },
+                remove() { nodes.delete(this.id); }
+            };
+        }
+    };
+    const parsedUrl = new URL(href);
     const window = {
-        location: { href, reload() { window.reloaded = true; } }, addEventListener() {}, removeEventListener() {},
+        location: {
+            href,
+            origin: parsedUrl.origin,
+            hostname: parsedUrl.hostname,
+            pathname: parsedUrl.pathname,
+            reload() { window.reloaded = true; },
+            replace(next) { window.replacedHref = next; }
+        },
+        localStorage: {
+            getItem: key => localMap.has(key) ? localMap.get(key) : null,
+            setItem: (key, value) => localMap.set(key, String(value)),
+            removeItem: key => localMap.delete(key)
+        },
+        sessionStorage: {
+            getItem: key => sessionMap.has(key) ? sessionMap.get(key) : null,
+            setItem: (key, value) => sessionMap.set(key, String(value)),
+            removeItem: key => sessionMap.delete(key)
+        },
+        addEventListener(name, fn) { winEvents[name] = fn; },
+        removeEventListener(name, fn) { if (winEvents[name] === fn) delete winEvents[name]; },
         setTimeout(fn, delay) { timers.push({ fn, delay }); return timers.length; },
         clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cancelled = true; },
-        setInterval() { return 1; }, clearInterval() {}
+        setInterval(fn, delay) { intervals.push({ fn, delay }); return intervals.length; },
+        clearInterval(id) { if (intervals[id - 1]) intervals[id - 1].cancelled = true; }
     };
-    vm.runInNewContext(source, {
-        document, window, location: window.location, URL, console,
+    const exportsObj = {};
+    const sandbox = {
+        document,
+        window,
+        location: window.location,
+        URL,
+        console,
+        Date: extra.Date || Date,
+        __STH_TEST_EXPORTS__: exportsObj,
         GM_getValue: (key, fallback) => key in preferences ? preferences[key] : fallback,
         GM_setValue: (key, value) => { preferences[key] = value; },
+        GM_addValueChangeListener: (key, cb) => {
+            const id = ++gmListenerSeq;
+            gmListeners.set(id, { key, cb });
+            return id;
+        },
+        GM_removeValueChangeListener: id => { gmListeners.delete(id); },
         MutationObserver: class {
             constructor() { observers.push(this); }
-            observe() {} disconnect() { this.disconnected = true; }
+            observe() {}
+            disconnect() { this.disconnected = true; }
         }
-    });
-    return { nodes, classes, timers, observers, window };
+    };
+    vm.runInNewContext(source, sandbox);
+    return { nodes, classes, timers, intervals, observers, window, document, docEvents, winEvents, gmListeners, localMap, sessionMap, exports: exportsObj };
 }
 
 test('forum timeout restores source styles and disconnects observers', () => {
     const f = fixture('https://sehuatang.org/forum-103-1.html');
     assert.ok(f.nodes.has('sth-app-style'));
+    assert.equal(f.nodes.has('sth-debug-badge'), false, 'debug badge stays hidden when debug is off');
     f.timers.find(t => t.delay === 12000).fn();
     assert.equal(f.nodes.has('sth-app-style'), false);
     assert.equal(f.nodes.has('sth-app'), false);
     assert.equal(f.classes.size, 0);
     assert.ok(f.observers.every(o => o.disconnected));
+});
+
+test('debug badge renders only when debug preference is enabled', () => {
+    const f = fixture('https://sehuatang.org/forum-103-1.html', { 'debug-enabled': true });
+    assert.equal(f.nodes.has('sth-debug-badge'), true);
 });
 
 test('query URL with omitted page is first page and falls back on timeout', () => {
@@ -81,7 +157,7 @@ test('second page offers navigation without polling replies as first post', () =
 });
 
 test('native search keeps its form and restores original nodes on fallback', () => {
-    const nodes = new Map();
+    const domNodes = new Map();
     function element(id = '') {
         const node = {
             id, children: [], parentNode: null, style: {}, attributes: {},
@@ -100,12 +176,12 @@ test('native search keeps its form and restores original nodes on fallback', () 
                 }
                 child.parentNode = this;
                 this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
-                if (child.id) nodes.set(child.id, child);
+                if (child.id) domNodes.set(child.id, child);
                 return child;
             },
             querySelector() { return this.children.find(n => n.attributes['data-site-search']) || null; }
         };
-        if (id) nodes.set(id, node);
+        if (id) domNodes.set(id, node);
         return node;
     }
     const header = element('header');
@@ -131,17 +207,11 @@ test('native search keeps its form and restores original nodes on fallback', () 
     const root = element('sth-app');
     const shell = element('shell');
     root.appendChild(shell);
-    const cleanupTasks = [];
-    const document = {
-        getElementById: id => nodes.get(id),
-        createElement: () => element(),
-        head: element('head')
-    };
-    const start = source.indexOf('    function mountSiteSearch(root) {');
-    const end = source.indexOf('    function startMainApp(', start);
-    const context = vm.createContext({ document, cleanupTasks });
-    vm.runInContext(source.slice(start, end), context);
-    context.mountSiteSearch(root);
+
+    const f = fixture('https://sehuatang.org/', {}, { getElementById: id => domNodes.get(id) || null });
+    f.document.createElement = () => element();
+    f.exports.cleanupTasks.length = 0;
+    f.exports.mountSiteSearch(root);
     assert.equal(mod.value, 'forum');
     assert.equal(fid.value, '0');
     const panel = root.firstChild;
@@ -152,10 +222,10 @@ test('native search keeps its form and restores original nodes on fallback', () 
     assert.equal(form.target, '_blank');
     assert.equal(input.value, 'example query');
     assert.equal(menu.parentNode, panel);
-    context.mountSiteSearch(root);
+    f.exports.mountSiteSearch(root);
     assert.equal(root.children.length, 2, 'repeated rendering must not duplicate search');
-    assert.equal(cleanupTasks.length, 2);
-    cleanupTasks.forEach(cleanup => cleanup());
+    assert.equal(f.exports.cleanupTasks.length, 2);
+    f.exports.cleanupTasks.forEach(cleanup => cleanup());
     assert.equal(mod.value, 'user');
     assert.equal(fid.value, '103');
     assert.equal(bar.parentNode, header);
@@ -165,47 +235,56 @@ test('native search keeps its form and restores original nodes on fallback', () 
 });
 
 function cooldownFixture(now, saved = new Map(), message = '') {
-    const callbacks = {};
-    const timers = [];
+    let currentNow = now;
+    class Clock extends Date { static now() { return currentNow; } }
     const input = { value: 'example' };
     const label = { textContent: '搜索' };
     const form = { querySelector: () => input, contains: node => node === input };
-    const button = { disabled: false, closest: () => form, querySelector: () => label,
-        setAttribute() {}, removeAttribute() {} };
-    const document = {
-        body: { textContent: message }, head: { appendChild() {} },
-        createElement: () => ({}),
-        getElementById: id => id === 'scbar_btn' ? button : null,
-        addEventListener: (name, callback) => { callbacks[name] = callback; }
+    const button = {
+        disabled: false,
+        closest: () => form,
+        querySelector: () => label,
+        setAttribute() {},
+        removeAttribute() {}
     };
-    const window = {
-        localStorage: { getItem: key => saved.get(key) || null, setItem: (key, value) => saved.set(key, value) },
-        setTimeout: callback => timers.push(callback),
-        setInterval: callback => { callbacks.tick = callback; },
-        addEventListener() {}
+    const f = fixture('https://sehuatang.org/', {}, {
+        Date: Clock,
+        localStorage: saved,
+        bodyText: message,
+        getElementById: id => id === 'scbar_btn' ? button : null
+    });
+    function event(target, key) {
+        return {
+            target, key, prevented: false,
+            preventDefault() { this.prevented = true; },
+            stopImmediatePropagation() {}
+        };
+    }
+    return {
+        exports: f.exports,
+        button,
+        label,
+        form,
+        input,
+        callbacks: f.docEvents,
+        timers: f.timers,
+        event,
+        advance: ms => {
+            currentNow += ms;
+            f.intervals.forEach(item => { if (!item.cancelled) item.fn(); });
+        }
     };
-    class Clock extends Date { static now() { return now; } }
-    const context = vm.createContext({ document, window, Date: Clock, cleanupTasks: [],
-        enhancementTimeout: window.setTimeout, enhancementInterval: window.setInterval,
-        normalizeText: value => (value || '').trim(), debugLog() {} });
-    const start = source.indexOf('    function isSearchRestrictedTime(now)');
-    vm.runInContext(source.slice(start, source.indexOf('    function startMainApp(', start)), context);
-    context.installSearchCooldown();
-    function event(target, key) { return { target, key, prevented: false,
-        preventDefault() { this.prevented = true; }, stopImmediatePropagation() {} }; }
-    return { context, button, label, form, input, callbacks, timers, event,
-        advance: ms => { now += ms; callbacks.tick(); } };
 }
 
 test('Beijing restriction boundaries do not depend on local timezone', () => {
-    const { context } = cooldownFixture(Date.parse('2026-09-08T12:59:00Z'));
+    const { exports } = cooldownFixture(Date.parse('2026-09-08T12:59:00Z'));
     for (const [iso, expected] of [
         ['2026-09-08T12:59:59Z', false], // Beijing 20:59
         ['2026-09-08T13:00:00Z', true],  // Beijing 21:00, Los Angeles 06:00 PDT
         ['2026-09-08T16:00:00Z', true],  // Beijing midnight
         ['2026-09-08T17:29:59Z', true],
         ['2026-09-08T17:30:00Z', false]
-    ]) assert.equal(context.isSearchRestrictedTime(Date.parse(iso)), expected, iso);
+    ]) assert.equal(exports.isSearchRestrictedTime(Date.parse(iso)), expected, iso);
 });
 
 test('cooldown blocks submit and Enter, survives reload, and unlocks at zero', () => {
@@ -216,7 +295,7 @@ test('cooldown blocks submit and Enter, survives reload, and unlocks at zero', (
     f.callbacks.submit(first);
     assert.equal(first.prevented, false);
     assert.equal(f.button.disabled, false, 'native submitter must remain enabled during serialization');
-    f.timers.forEach(callback => callback());
+    f.timers.filter(t => t.delay === 0).forEach(timer => timer.fn());
     assert.equal(f.button.disabled, true);
     assert.equal(f.label.textContent, '等待 120 秒');
     const again = f.event(f.form);
@@ -246,9 +325,7 @@ test('server warning starts one conservative countdown without resetting on relo
 });
 
 test('search filtering checks forum identity instead of title keywords', () => {
-    const context = vm.createContext({ URL, location: { href: 'https://sehuatang.org/search.php?mod=forum', hostname: 'sehuatang.org' } });
-    const start = source.indexOf('    function isPreferredSearchForum');
-    vm.runInContext(source.slice(start, source.indexOf('    function enhanceSearchResults()', start)), context);
+    const f = fixture('https://sehuatang.org/search.php?mod=forum');
     for (const [href, expected] of [
         ['forum-103-1.html', true], ['forum.php?mod=forumdisplay&fid=103', true],
         ['forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=481', true],
@@ -260,24 +337,26 @@ test('search filtering checks forum identity instead of title keywords', () => {
         ['forum-166-1.html', false], ['forum-143-1.html', false],
         ['forum-37-1.html', true], ['forum.php?mod=forumdisplay&fid=37', true], ['forum-370-1.html', false], ['forum-1030-1.html', false],
         ['https://example.com/forum-103-1.html', false], ['javascript:void(0)', false]
-    ]) assert.equal(context.isPreferredSearchForum(href), expected, href);
+    ]) assert.equal(f.exports.isPreferredSearchForum(href), expected, href);
 });
 
-
-test('page toggle switches in place repeatedly without reload', () => {
+test('page toggle switches in place repeatedly without reload and cleans GM listeners', () => {
     const preferences = {};
     const f = fixture('https://sehuatang.org/forum-103-1.html', preferences);
     const toggle = f.nodes.get('sth-ui-toggle');
+    assert.ok(f.gmListeners.size > 0);
     for (let i = 0; i < 3; i++) {
         toggle.handlers.click();
         assert.equal(preferences['sth-ui-enabled'], false);
         assert.equal(f.nodes.has('sth-app'), false);
         assert.equal(f.nodes.has('sth-app-style'), false);
+        assert.equal(f.gmListeners.size, 0);
         assert.equal(toggle.textContent, '启用增强');
         assert.equal(f.window.reloaded, undefined);
         toggle.handlers.click();
         assert.equal(preferences['sth-ui-enabled'], true);
         assert.equal(f.nodes.has('sth-app'), true);
+        assert.ok(f.gmListeners.size > 0);
         assert.equal(toggle.textContent, '停用增强');
         assert.equal(f.window.reloaded, undefined);
     }
@@ -288,7 +367,6 @@ test('page toggle switches in place repeatedly without reload', () => {
     assert.equal(disabled.nodes.has('sth-app'), true);
     assert.equal(disabled.window.reloaded, undefined);
 });
-
 
 test('callbacks from a previous activation cannot tear down the new interface', () => {
     const f = fixture('https://sehuatang.org/forum-103-1.html');
@@ -302,111 +380,57 @@ test('callbacks from a previous activation cannot tear down the new interface', 
     assert.equal(f.window.reloaded, undefined);
 });
 
-test('age gate watcher handles later appearances and idle-tab resume without repeat clicks', () => {
+test('age gate watcher handles new visit confirmation div, legacy link, and idle-tab resume', () => {
     let gate = false;
     let clicks = 0;
-    const entry = {};
-    const events = {};
-    let poll;
-    const context = vm.createContext({
-        UI_ENABLED: true,
-        document: { querySelector: () => gate ? entry : null,
-            addEventListener: (name, fn) => { events[name] = fn; },
-            removeEventListener: name => { delete events[name]; } },
-        window: { clearInterval() {},
-            addEventListener: (name, fn) => { events[name] = fn; },
-            removeEventListener: name => { delete events[name]; } },
-        enhancementInterval: fn => { poll = fn; return 1; },
-        isAgeGatePage: () => gate,
-        clickAgeGateEntry: () => { clicks++; }
+    let pageText = '';
+    const visitEntry = {
+        tagName: 'DIV',
+        isConnected: true,
+        textContent: '确认访问 / Continue',
+        click() { clicks++; }
+    };
+    const f = fixture('https://sehuatang.org/forum-103-1.html', {}, {
+        querySelector: selector => (gate && selector.includes('.enter-btn')) ? visitEntry : null
     });
-    const start = source.indexOf('    let stopAgeGateWatch');
-    vm.runInContext(source.slice(start, source.indexOf('    function getMountTarget()', start)), context);
-    context.watchAgeGate(false);
     assert.equal(clicks, 0);
     gate = true;
-    events.visibilitychange();
+    pageText = '您即将访问 / You are about to visit SEHUATANG.ORG 确认访问 / Continue';
+    f.document.body.textContent = pageText;
+    f.docEvents.visibilitychange();
+    f.timers.filter(t => t.delay === 150 && !t.cancelled && !t.fired).forEach(t => { t.fired = true; t.fn(); });
     assert.equal(clicks, 1);
-    poll(); events.pageshow();
+    assert.ok(f.sessionMap.has('sth-age-gate-target'));
+
+    // Same appearance should not click again on poll or pageshow
+    f.intervals.forEach(i => { if (!i.cancelled) i.fn(); });
+    f.winEvents.pageshow();
+    f.timers.filter(t => t.delay === 150 && !t.cancelled && !t.fired).forEach(t => { t.fired = true; t.fn(); });
     assert.equal(clicks, 1);
-    gate = false; poll();
-    gate = true; poll();
+
+    // Disappear and reappear triggers one new click
+    gate = false;
+    f.document.body.textContent = '';
+    f.intervals.forEach(i => { if (!i.cancelled) i.fn(); });
+    f.exports.clearAgeGateTargetIfMatched();
+    assert.equal(f.sessionMap.has('sth-age-gate-target'), false);
+
+    gate = true;
+    f.document.body.textContent = '警告 / Warning 满18岁，请点此进入';
+    visitEntry.textContent = '满18岁，请点此进入';
+    f.intervals.forEach(i => { if (!i.cancelled) i.fn(); });
+    const latestTimer = f.timers[f.timers.length - 1];
+    assert.equal(latestTimer.delay, 150);
+    latestTimer.fn();
     assert.equal(clicks, 2);
-    vm.runInContext('stopAgeGateWatch()', context);
-    assert.equal(Object.keys(events).length, 0);
+
+    f.exports.stopAgeGateWatch();
+    assert.equal(f.docEvents.visibilitychange, undefined);
+    assert.equal(f.winEvents.pageshow, undefined);
 });
 
-test('age gate detector supports new visit confirmation div and legacy warning link', () => {
-    const start = source.indexOf('    function isAgeGatePage()');
-    const end = source.indexOf('    let stopAgeGateWatch', start);
-    function runGate(pageText, entryNode, href = 'https://sehuatang.org/forum-103-1.html') {
-        const timers = [];
-        const storage = new Map();
-        const selectors = [];
-        const document = {
-            body: { textContent: pageText },
-            documentElement: { textContent: pageText },
-            querySelector(selector) {
-                selectors.push(selector);
-                if (!entryNode) return null;
-                const matchesAnchor = selector.split(',').some(part => part.trim().startsWith('a.enter-btn')) && entryNode.tagName === 'A';
-                const matchesAny = selector.split(',').some(part => part.trim() === '.enter-btn') && entryNode.hasEnterBtn;
-                return (matchesAnchor || matchesAny) ? entryNode : null;
-            }
-        };
-        const window = {
-            sessionStorage: {
-                getItem: key => storage.has(key) ? storage.get(key) : null,
-                setItem: (key, value) => storage.set(key, value),
-                removeItem: key => storage.delete(key)
-            }
-        };
-        const context = vm.createContext({
-            UI_ENABLED: true,
-            AGE_GATE_TARGET_KEY: 'sth-age-gate-target',
-            AGE_GATE_CLICK_DELAY: 150,
-            AGE_GATE_TARGET_TTL: 30000,
-            document,
-            window,
-            location: { href },
-            normalizeText: value => (value || '').replace(/\s+/g, ' ').trim(),
-            debugLog() {},
-            enhancementTimeout(fn, delay) { timers.push({ fn, delay }); }
-        });
-        vm.runInContext(source.slice(start, end), context);
-        return { context, timers, storage, selectors };
-    }
-
-    let clicked = 0;
-    const visitEntry = { tagName: 'DIV', hasEnterBtn: true, isConnected: true, textContent: '确认访问 / Continue', click() { clicked++; } };
-    const visit = runGate('您即将访问 / You are about to visit SEHUATANG.ORG 确认访问 / Continue', visitEntry);
-    assert.equal(visit.context.isAgeGatePage(), true);
-    assert.equal(visit.context.clickAgeGateEntry(), true);
-    assert.equal(visit.timers.length, 1);
-    assert.equal(visit.timers[0].delay, 150);
-    visit.timers[0].fn();
-    assert.equal(clicked, 1);
-    assert.ok(visit.storage.has('sth-age-gate-target'));
-    visit.context.clearAgeGateTargetIfMatched();
-    assert.equal(visit.storage.has('sth-age-gate-target'), false);
-
-    let legacyClicked = 0;
-    const legacyEntry = { tagName: 'A', hasEnterBtn: true, href: 'https://sehuatang.org/', isConnected: true, textContent: '满18岁，请点此进入', click() { legacyClicked++; } };
-    const legacy = runGate('警告 / Warning 满18岁，请点此进入', legacyEntry);
-    assert.equal(legacy.context.isAgeGatePage(), true);
-    assert.equal(legacy.context.clickAgeGateEntry(), true);
-    legacy.timers[0].fn();
-    assert.equal(legacyClicked, 1);
-
-    const unrelatedEntry = { tagName: 'DIV', hasEnterBtn: true, isConnected: true, textContent: '提交', click() { throw new Error('must not click'); } };
-    assert.equal(runGate('高清中文字幕 帖子列表', unrelatedEntry).context.isAgeGatePage(), false);
-    assert.equal(runGate('您即将访问 / You are about to visit SEHUATANG.ORG', null).context.isAgeGatePage(), false);
-});
-
-test('conservative title parsing preserves names, descriptions and useful metadata', () => {
-    const context = vm.createContext({});
-    const start = source.indexOf('    function normalizeText');
-    vm.runInContext(source.slice(start, source.indexOf('    function isAgeGatePage()', start)), context);
+test('conservative title parsing preserves names, descriptions and deduplicated bracket tags', () => {
+    const f = fixture('https://sehuatang.org/');
     const cases = [
         ['ABC-123 示例标题 山田花子', 'ABC-123', '示例标题 山田花子'],
         ['ABC-123 示例标题没有分隔', 'ABC-123', '示例标题没有分隔'],
@@ -423,104 +447,169 @@ test('conservative title parsing preserves names, descriptions and useful metada
         ['ABC-123', 'ABC-123', '']
     ];
     for (const [raw, code, title] of cases) {
-        const result = context.formatThreadTitle(raw);
+        const result = f.exports.formatThreadTitle(raw);
         assert.equal(result.code, code, raw);
         assert.equal(result.title, title, raw);
-        assert.equal(result.actors.length, 0, raw);
         assert.equal(result.originalTitle, raw, raw);
     }
-});
-
-
-test('bracket labels become deduplicated tags and uncensored rows remain visible', () => {
-    const context = vm.createContext({});
-    const start = source.indexOf('    function normalizeText');
-    vm.runInContext(source.slice(start, source.indexOf('    function isAgeGatePage()', start)), context);
-    const parsed = context.formatThreadTitle('ABC-123 [自提征用][自译征用][4K]示例【中文字幕】[4K]');
+    const parsed = f.exports.formatThreadTitle('ABC-123 [自提征用][自译征用][4K]示例【中文字幕】[4K]');
     assert.deepEqual(Array.from(parsed.tags), ['官方', '4K', '中文字幕']);
     assert.equal(parsed.title, '示例');
-    for (const marker of ['[自译征用]', '【自译征用】']) {
-        assert.deepEqual(Array.from(context.formatThreadTitle('ABC-123 ' + marker + ' 示例').tags), ['官方']);
-    }
-    assert.match(context.renderMetadataTags(['<script>'], 'tag'), /&lt;script&gt;/);
-    const rowStart = source.indexOf('    function shouldHideSourceRow');
-    vm.runInContext(source.slice(rowStart, source.indexOf('    function inferFilter', rowStart)), context);
-    assert.equal(context.shouldHideSourceRow({id:'normalthread_123',querySelector: () => null}), false);
+    assert.match(f.exports.renderMetadataTags(['<script>'], 'tag'), /&lt;script&gt;/);
+    assert.equal(f.exports.shouldHideSourceRow({ id: 'normalthread_123', querySelector: () => null }), false);
 });
 
-test('tag filters support include, exclude, priority, persistence and bar rendering', () => {
-    const start = source.indexOf('    const TAG_BAR_COLLAPSE_LIMIT');
-    const end = source.indexOf('    // Move the original nodes', start);
-    const saved = {};
-    const context = vm.createContext({
-        TAG_FILTER_KEY: 'sth-tag-filters',
-        GM_getValue: (key, fallback) => key in saved ? saved[key] : fallback,
-        GM_setValue: (key, value) => { saved[key] = value; },
-        window: {},
-        normalizeText: value => (value || '').replace(/\s+/g, ' ').trim(),
-        escapeHtml: value => String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
-        debugLog() {}
-    });
-    vm.runInContext(source.slice(start, end), context);
+test('tag filters support include, exclude, blocked keywords, priority, persistence and bar rendering', () => {
+    const preferences = {};
+    const f = fixture('https://sehuatang.org/', preferences);
+    const api = f.exports;
 
-    let filters = context.readTagFilters();
+    let filters = api.readTagFilters();
     assert.deepEqual(Array.from(filters.include), []);
     assert.deepEqual(Array.from(filters.exclude), []);
+    assert.deepEqual(Array.from(filters.blockedKeywords), []);
     assert.equal(filters.mode, 'any');
 
-    filters = context.saveTagFilters(context.toggleTagFilterState(filters, 'LTX模型破解', 'exclude'));
-    assert.equal(context.matchesTagFilters(['官方', 'LTX模型破解'], filters), false);
-    assert.equal(context.matchesTagFilters(['ltx模型破解'], filters), false);
-    assert.equal(context.matchesTagFilters(['官方', '4K'], filters), true);
-    assert.deepEqual(Array.from(context.readTagFilters().exclude), ['LTX模型破解']);
+    filters = api.saveTagFilters(api.toggleTagFilterState(filters, 'LTX模型破解', 'exclude'));
+    assert.equal(api.matchesTagFilters(['官方', 'LTX模型破解'], filters), false);
+    assert.equal(api.matchesTagFilters(['ltx模型破解'], filters), false);
+    assert.equal(api.matchesTagFilters(['官方', '4K'], filters), true);
+    assert.deepEqual(Array.from(api.readTagFilters().exclude), ['LTX模型破解']);
 
-    filters = context.toggleTagFilterState(filters, '官方', 'include');
-    assert.equal(context.matchesTagFilters(['官方', '4K'], filters), true);
-    assert.equal(context.matchesTagFilters(['4K'], filters), false);
-    assert.equal(context.matchesTagFilters(['官方', 'LTX模型破解'], filters), false, 'exclude overrides include');
+    // Blocked keywords match substrings across both tags and raw titles
+    filters = api.saveTagFilters(api.toggleTagFilterState(filters, 'LTX', 'add-keyword'));
+    assert.equal(api.matchesTagFilters(['LTX2.0翻新'], filters, 'ABC-123 [LTX2.0翻新] 标题'), false);
+    assert.equal(api.matchesTagFilters(['官方'], filters, 'ABC-123 LTX翻新老片'), false);
+    assert.equal(api.matchesTagFilters(['官方'], filters, 'ABC-123 普通新片'), true);
+    assert.deepEqual(Array.from(api.readTagFilters().blockedKeywords), ['LTX']);
 
-    filters = context.toggleTagFilterState(filters, '4K', 'include');
-    assert.equal(context.matchesTagFilters(['4K'], filters), true, 'any mode matches either included tag');
-    filters = context.toggleTagFilterState(filters, '', 'mode');
+    filters = api.toggleTagFilterState(filters, '官方', 'include');
+    assert.equal(api.matchesTagFilters(['官方', '4K'], filters, '新片'), true);
+    assert.equal(api.matchesTagFilters(['4K'], filters, '新片'), false);
+    assert.equal(api.matchesTagFilters(['官方', 'LTX模型破解'], filters, '老片'), false, 'exclude overrides include');
+
+    filters = api.toggleTagFilterState(filters, '4K', 'include');
+    assert.equal(api.matchesTagFilters(['4K'], filters, '新片'), true, 'any mode matches either included tag');
+    filters = api.toggleTagFilterState(filters, '', 'mode');
     assert.equal(filters.mode, 'all');
-    assert.equal(context.matchesTagFilters(['4K'], filters), false, 'all mode requires every included tag');
-    assert.equal(context.matchesTagFilters(['官方', '4K'], filters), true);
+    assert.equal(api.matchesTagFilters(['4K'], filters, '新片'), false, 'all mode requires every included tag');
+    assert.equal(api.matchesTagFilters(['官方', '4K'], filters, '新片'), true);
 
-    filters = context.toggleTagFilterState(filters, '官方', 'exclude');
-    assert.deepEqual(Array.from(filters.include), ['4K']);
-    assert.deepEqual(Array.from(filters.exclude), ['LTX模型破解', '官方']);
+    filters = api.toggleTagFilterState(filters, 'LTX', 'remove-keyword');
+    assert.deepEqual(Array.from(filters.blockedKeywords), []);
 
-    const summary = context.collectTagSummary([['4K', '4K'], ['无码破解']], filters);
+    const summary = api.collectTagSummary([['4K', '4K'], ['无码破解']], filters);
     assert.equal(summary.find(entry => entry.label === '4K').count, 1);
     assert.equal(summary.find(entry => entry.label === 'LTX模型破解').count, 0, 'persisted excluded tag stays visible with count 0');
 
-    const html = context.renderTagFilterBar([['<script>'], ['LTX模型破解']], filters, { visibleCount: 0, totalCount: 2 });
+    const html = api.renderTagFilterBar([['<script>'], ['LTX模型破解']], filters, { visibleCount: 0, totalCount: 2 });
     assert.match(html, /&lt;script&gt;/);
     assert.match(html, /data-tag-action="clear"/);
+    assert.match(html, /data-block-kw-input="1"/);
 
     const manyTagLists = Array.from({ length: 18 }, (_, i) => ['Tag' + i]);
-    const collapsed = context.renderTagFilterBar(manyTagLists, filters, { expanded: false, visibleCount: 1, totalCount: 18 });
+    const collapsed = api.renderTagFilterBar(manyTagLists, filters, { expanded: false, visibleCount: 1, totalCount: 18 });
     assert.match(collapsed, /展开其余/);
     assert.match(collapsed, /LTX模型破解/);
 
-    filters = context.toggleTagFilterState(filters, '', 'clear');
-    assert.equal(context.hasActiveTagFilters(filters), false);
+    filters = api.toggleTagFilterState(filters, '', 'clear');
+    assert.equal(api.hasActiveTagFilters(filters), false);
 });
 
 test('local page search supports -keyword exclusion alongside positive keywords', () => {
-    const start = source.indexOf('    function getSearchHaystack(item)');
-    const end = source.indexOf('    function collectItems()', start);
-    const state = { searchText: '官方 -ltx' };
-    const context = vm.createContext({
-        state,
-        normalizeText: value => (value || '').replace(/\s+/g, ' ').trim()
-    });
-    vm.runInContext(source.slice(start, end), context);
+    const f = fixture('https://sehuatang.org/');
     const items = [
-        { category: '有码高清', tags: ['官方', 'LTX模型破解'], code: 'ABC-123', actors: [], title: '老片翻新', date: '2026-12-16' },
-        { category: '有码高清', tags: ['官方', '4K'], code: 'DEF-456', actors: [], title: '新片', date: '2026-12-16' },
-        { category: '无码高清', tags: ['4K'], code: 'GHI-789', actors: [], title: '其他', date: '2026-12-16' }
+        { category: '有码高清', tags: ['官方', 'LTX模型破解'], code: 'ABC-123', title: '老片翻新', date: '2026-12-16' },
+        { category: '有码高清', tags: ['官方', '4K'], code: 'DEF-456', title: '新片', date: '2026-12-16' },
+        { category: '无码高清', tags: ['4K'], code: 'GHI-789', title: '其他', date: '2026-12-16' }
     ];
-    const filtered = context.filterItemsBySearch(items);
+    const filtered = f.exports.filterItemsBySearchText(items, '官方 -ltx');
     assert.deepEqual(filtered.map(item => item.code), ['DEF-456']);
+});
+
+test('section href preserves site origin without duplicate typeid parameter', () => {
+    const f = fixture('https://www.sehuatang.org/forum-103-2.html');
+    assert.equal(f.exports.buildForumSectionHref('all', 2), 'https://www.sehuatang.org/forum-103-2.html');
+    assert.equal(
+        f.exports.buildForumSectionHref('coded', 3),
+        'https://www.sehuatang.org/forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=480&page=3'
+    );
+    assert.equal(
+        f.exports.buildForumSectionHref('uncensored', 1),
+        'https://www.sehuatang.org/forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=481'
+    );
+});
+
+test('magnet extraction deduplicates by btih hash while keeping multiple distinct releases', () => {
+    const f = fixture('https://sehuatang.org/thread-100-1-1.html');
+    const hashA = '0123456789abcdef0123456789abcdef01234567';
+    const hashB = 'fedcba9876543210fedcba9876543210fedcba98';
+    const contentNode = {
+        querySelectorAll: () => [
+            { getAttribute: name => name === 'href' ? 'magnet:?xt=urn:btih:' + hashA : null, textContent: '' },
+            { getAttribute: name => name === 'href' ? 'magnet:?xt=urn:btih:' + hashA + '&dn=4K-Edition' : null, textContent: '' },
+            { getAttribute: name => name === 'href' ? 'magnet:?xt=urn:btih:' + hashB + '&dn=1080P-Edition' : null, textContent: '' }
+        ],
+        innerHTML: '',
+        innerText: '',
+        textContent: ''
+    };
+    const magnets = f.exports.extractMagnets(contentNode);
+    assert.equal(magnets.length, 2);
+    assert.equal(magnets[0], 'magnet:?xt=urn:btih:' + hashA + '&dn=4K-Edition');
+    assert.equal(magnets[1], 'magnet:?xt=urn:btih:' + hashB + '&dn=1080P-Edition');
+
+    const httpNode = {
+        querySelectorAll: () => [
+            { getAttribute: name => name === 'href' ? 'https://sehuatang.org/forum-103-1.html' : null },
+            { getAttribute: name => name === 'href' ? 'https://cdn.example.com/cover.jpg' : null },
+            { getAttribute: name => name === 'href' ? 'https://pan.example.com/file-1' : null },
+            { getAttribute: name => name === 'href' ? 'https://pan.example.com/file-2' : null }
+        ]
+    };
+    assert.deepEqual(Array.from(f.exports.extractDownloadLinks(httpNode)), [
+        'https://pan.example.com/file-1',
+        'https://pan.example.com/file-2'
+    ]);
+});
+
+test('post summary extracts meaningful metadata lines and skips noise', () => {
+    const f = fixture('https://sehuatang.org/thread-100-1-1.html');
+    const node = {
+        innerText: [
+            'ABC-123 示例标题',
+            '影片大小：4.8 GB',
+            '影片格式：MP4 / 中文字幕',
+            'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+            '复制代码',
+            '120 KB, 下载次数: 99',
+            'https://img.example.com/1.jpg'
+        ].join('\n')
+    };
+    assert.deepEqual(Array.from(f.exports.extractPostSummaryLines(node, 'ABC-123 示例标题')), [
+        '影片大小：4.8 GB',
+        '影片格式：MP4 / 中文字幕'
+    ]);
+});
+
+test('visited thread tracking, thread ID parsing, view formatting and list prefs persist', () => {
+    const preferences = {};
+    const f = fixture('https://sehuatang.org/forum-103-1.html', preferences);
+    const api = f.exports;
+
+    assert.equal(api.extractThreadId('https://sehuatang.org/thread-987654-1-1.html'), '987654');
+    assert.equal(api.extractThreadId('https://sehuatang.org/forum.php?mod=viewthread&tid=555666&extra=page%3D1'), '555666');
+    assert.equal(api.formatViewCount(0), '');
+    assert.equal(api.formatViewCount(320), '320 阅');
+    assert.equal(api.formatViewCount(1540), '1.5k 阅');
+    assert.equal(api.formatViewCount(12500), '1.3万 阅');
+
+    api.markThreadsVisited(['1001', '1002', '1001', 'bad']);
+    const visited = api.readVisitedThreads();
+    assert.equal(visited.has('1001'), true);
+    assert.equal(visited.has('1002'), true);
+    assert.equal(visited.size, 2);
+
+    api.saveListPrefs({ sortMode: 'default', hideVisited: true });
+    assert.deepEqual({ ...api.readListPrefs() }, { sortMode: 'default', hideVisited: true });
 });

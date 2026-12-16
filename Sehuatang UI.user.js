@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      1.9.0
+// @version      2.0.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
 // @downloadURL  https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
-// @description  Rebuild Sehuatang forum and thread pages into a focused dark UI
+// @description  Rebuild Sehuatang forum, thread, and search pages into a focused dark UI with tag/keyword filtering, read tracking, and lightbox preview
 // @author       You
 // @match        https://sehuatang.org/forum-103-*.html
 // @match        https://www.sehuatang.org/forum-103-*.html
@@ -26,6 +26,9 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_addStyle
 // @grant        GM_openInTab
+// @grant        GM_setClipboard
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
 // ==/UserScript==
 
 (function () {
@@ -33,55 +36,66 @@
 
     const UI_ENABLED_KEY = 'sth-ui-enabled';
     const TAG_FILTER_KEY = 'sth-tag-filters';
-    function readUiEnabled() {
-        try {
-            if (typeof GM_getValue === 'function') return GM_getValue(UI_ENABLED_KEY, true) !== false;
-            return window.localStorage.getItem(UI_ENABLED_KEY) !== 'false';
-        } catch (error) { return true; }
-    }
-    let UI_ENABLED = readUiEnabled();
-
-    function installUiToggle() {
-        if (document.getElementById('sth-ui-toggle')) return;
-        const button = document.createElement('button');
-        button.id = 'sth-ui-toggle';
-        button.type = 'button';
-        button.textContent = UI_ENABLED ? '停用增强' : '启用增强';
-        button.title = UI_ENABLED ? '直接恢复原站界面，不刷新页面' : '直接启用脚本增强，不刷新页面';
-        button.setAttribute('aria-label', button.title);
-        button.addEventListener('click', function () {
-            try {
-                if (typeof GM_setValue === 'function') GM_setValue(UI_ENABLED_KEY, !UI_ENABLED);
-                else window.localStorage.setItem(UI_ENABLED_KEY, String(!UI_ENABLED));
-                UI_ENABLED = !UI_ENABLED;
-                stopEnhancements();
-                if (UI_ENABLED) {
-                    appStopped = false;
-                    startMainApp(true);
-                }
-                button.textContent = UI_ENABLED ? '停用增强' : '启用增强';
-                button.title = UI_ENABLED ? '直接恢复原站界面，不刷新页面' : '直接启用脚本增强，不刷新页面';
-                button.setAttribute('aria-label', button.title);
-            } catch (error) {
-                button.textContent = '保存失败，请重试';
-            }
-        });
-        const style = document.createElement('style');
-        style.textContent = '#sth-ui-toggle{display:block!important;visibility:visible!important;position:fixed!important;right:16px!important;bottom:48px!important;z-index:2147483647!important;margin:0!important;padding:10px 16px!important;height:auto!important;width:auto!important;border:1px solid #52617a!important;border-radius:999px!important;background:#182438!important;color:#edf3ff!important;font:14px/1.4 sans-serif!important;cursor:pointer!important;box-shadow:0 6px 24px #0005!important;opacity:1!important;}#sth-ui-toggle:focus-visible{outline:2px solid #7cc7ff!important;outline-offset:3px!important;}';
-        (document.head || document.documentElement).appendChild(style);
-        (document.body || document.documentElement).appendChild(button);
-    }
-
+    const LIST_PREFS_KEY = 'sth-list-prefs';
+    const VISITED_THREADS_KEY = 'sth-visited-threads';
     const DEBUG_KEY = 'debug-enabled';
     const AGE_GATE_TARGET_KEY = 'sth-age-gate-target';
-    const DEBUG = typeof GM_getValue === 'function' ? !!GM_getValue(DEBUG_KEY, false) : false;
+
     const THREAD_WAIT_TIMEOUT = 20000;
     const THREAD_POLL_INTERVAL = 250;
     const AGE_GATE_CLICK_DELAY = 150;
     const AGE_GATE_TARGET_TTL = 30000;
+    const TAG_BAR_COLLAPSE_LIMIT = 14;
+    const MAX_VISITED_THREADS = 2000;
+    const AGE_GATE_SELECTOR = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
+
+    const DEBUG = typeof GM_getValue === 'function' ? !!GM_getValue(DEBUG_KEY, false) : false;
     const isThreadPage = /thread-\d+-\d+-\d+\.html|forum\.php\?mod=viewthread/.test(location.href);
     const isForumPage = /forum-103-\d+\.html/.test(location.href) || /forum\.php\?.*\bfid=103\b/.test(location.href);
     const isHomePage = /^https?:\/\/(?:www\.)?sehuatang\.org\/?$/.test(location.href);
+
+    function debugLog() {
+        if (!DEBUG) return;
+        const args = Array.prototype.slice.call(arguments);
+        args.unshift('[Sehuatang UI]');
+        console.log.apply(console, args);
+    }
+
+    function readStoredValue(key, fallback) {
+        try {
+            if (typeof GM_getValue === 'function') return GM_getValue(key, fallback);
+            if (window.localStorage) {
+                const raw = window.localStorage.getItem(key);
+                return raw === null ? fallback : raw;
+            }
+        } catch (error) {
+            debugLog('storage read failed', { key: key, error: error });
+        }
+        return fallback;
+    }
+
+    function writeStoredValue(key, value) {
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue(key, value);
+                return true;
+            }
+            if (window.localStorage) {
+                window.localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+                return true;
+            }
+        } catch (error) {
+            debugLog('storage write failed', { key: key, error: error });
+        }
+        return false;
+    }
+
+    function readUiEnabled() {
+        const stored = readStoredValue(UI_ENABLED_KEY, true);
+        return stored !== false && stored !== 'false';
+    }
+
+    let UI_ENABLED = readUiEnabled();
 
     if (typeof GM_registerMenuCommand === 'function') {
         GM_registerMenuCommand('Sehuatang UI: Debug On', function () {
@@ -95,15 +109,12 @@
         GM_registerMenuCommand('Sehuatang UI: Debug Status = ' + (DEBUG ? 'ON' : 'OFF'), function () {});
     }
 
-    function debugLog() {
-        if (!DEBUG) return;
-        const args = Array.prototype.slice.call(arguments);
-        args.unshift('[Sehuatang UI]');
-        console.log.apply(console, args);
-    }
+    // -------------------------------------------------------------------------
+    // Core Pure Helpers
+    // -------------------------------------------------------------------------
 
     function normalizeText(value) {
-        return (value || '').replace(/\s+/g, ' ').trim();
+        return String(value || '').replace(/\s+/g, ' ').trim();
     }
 
     function escapeHtml(value) {
@@ -117,12 +128,43 @@
 
     function getDateText(node) {
         if (!node) return '';
-        const titledNode = node.matches && node.matches('[title]') ? node : node.querySelector('[title]');
+        const titledNode = node.matches && node.matches('[title]') ? node : (node.querySelector ? node.querySelector('[title]') : null);
         return normalizeText(titledNode ? titledNode.getAttribute('title') : node.textContent);
     }
 
-    function isJavStyleTitle(titleText) {
-        return /^[A-Z]{2,10}[\-_ ]?\d{2,5}\b/.test(titleText);
+    function getSiteOrigin() {
+        try {
+            if (location.origin && /^https?:\/\//i.test(location.origin)) return location.origin;
+            return new URL(location.href).origin;
+        } catch (error) {
+            return 'https://sehuatang.org';
+        }
+    }
+
+    function getForumListUrl() {
+        return getSiteOrigin() + '/forum-103-1.html';
+    }
+
+    function extractThreadId(href) {
+        if (!href) return '';
+        const htmlMatch = String(href).match(/thread-(\d+)-\d+-\d+\.html/i);
+        if (htmlMatch) return htmlMatch[1];
+        try {
+            const url = new URL(href, getSiteOrigin());
+            const tid = url.searchParams.get('tid');
+            return tid && /^\d+$/.test(tid) ? tid : '';
+        } catch (error) {
+            const queryMatch = String(href).match(/[?&]tid=(\d+)/i);
+            return queryMatch ? queryMatch[1] : '';
+        }
+    }
+
+    function formatViewCount(views) {
+        const count = Number(views) || 0;
+        if (count <= 0) return '';
+        if (count >= 10000) return (count / 10000).toFixed(count >= 100000 ? 0 : 1).replace(/\.0$/, '') + '万 阅';
+        if (count >= 1000) return (count / 1000).toFixed(1).replace(/\.0$/, '') + 'k 阅';
+        return count + ' 阅';
     }
 
     function formatThreadTitle(rawTitle) {
@@ -140,7 +182,6 @@
         const matched = fc2 || coded;
         return {
             code: fc2 ? 'FC2PPV-' + fc2[1] : coded ? coded[1].toUpperCase() + '-' + coded[2] : '',
-            actors: [],
             tags: tags,
             title: matched ? normalizeText(cleaned.slice(matched[0].length)) : cleaned,
             originalTitle: originalTitle
@@ -153,8 +194,59 @@
         }).join('');
     }
 
+    function copyTextWithFallback(text) {
+        if (!text) return Promise.resolve(false);
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return navigator.clipboard.writeText(text).then(function () {
+                return true;
+            }).catch(function () {
+                return fallbackCopyText(text);
+            });
+        }
+        return Promise.resolve(fallbackCopyText(text));
+    }
+
+    function fallbackCopyText(text) {
+        try {
+            if (typeof GM_setClipboard === 'function') {
+                GM_setClipboard(text, 'text');
+                return true;
+            }
+        } catch (error) {
+            debugLog('GM_setClipboard failed', error);
+        }
+        try {
+            if (!document.body || typeof document.execCommand !== 'function') return false;
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.setAttribute('readonly', 'readonly');
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            textarea.style.pointerEvents = 'none';
+            document.body.appendChild(textarea);
+            textarea.select();
+            const ok = document.execCommand('copy');
+            textarea.remove();
+            return !!ok;
+        } catch (error) {
+            debugLog('execCommand copy failed', error);
+            return false;
+        }
+    }
+
+    function isEditableTarget(target) {
+        if (!target) return false;
+        const tag = target.tagName ? String(target.tagName).toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        return !!target.isContentEditable;
+    }
+
+    // -------------------------------------------------------------------------
+    // Age Gate / Visit Confirmation Watcher
+    // -------------------------------------------------------------------------
+
     function isAgeGatePage() {
-        const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn, .enter-btn');
+        const entry = document.querySelector(AGE_GATE_SELECTOR);
         if (!entry) return false;
         const text = normalizeText(document.body ? document.body.textContent : document.documentElement.textContent);
         const entryText = normalizeText(entry.textContent);
@@ -203,7 +295,7 @@
     }
 
     function clickAgeGateEntry() {
-        const entry = document.querySelector('a.enter-btn[href="./"], a.enter-btn, .enter-btn');
+        const entry = document.querySelector(AGE_GATE_SELECTOR);
         if (!entry) return false;
         saveAgeGateTarget();
         debugLog('age gate detected, auto click entry', {
@@ -219,12 +311,11 @@
     let stopAgeGateWatch = null;
     function watchAgeGate(skipInitialClick) {
         if (stopAgeGateWatch) return;
-        const selector = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
-        let lastEntry = skipInitialClick ? document.querySelector(selector) : null;
+        let lastEntry = skipInitialClick ? document.querySelector(AGE_GATE_SELECTOR) : null;
         function check() {
             if (!UI_ENABLED) return;
             if (!isAgeGatePage()) { lastEntry = null; return; }
-            const entry = document.querySelector(selector);
+            const entry = document.querySelector(AGE_GATE_SELECTOR);
             if (entry === lastEntry) return;
             lastEntry = entry;
             clickAgeGateEntry();
@@ -243,32 +334,71 @@
         check();
     }
 
+    // -------------------------------------------------------------------------
+    // Lifecycle, Toggle & Cross-Tab Storage Sync
+    // -------------------------------------------------------------------------
+
     function getMountTarget() {
         return document.body || document.documentElement;
     }
 
+    function installUiToggle() {
+        if (document.getElementById('sth-ui-toggle')) return;
+        const button = document.createElement('button');
+        button.id = 'sth-ui-toggle';
+        button.type = 'button';
+        button.textContent = UI_ENABLED ? '停用增强' : '启用增强';
+        button.title = UI_ENABLED ? '直接恢复原站界面，不刷新页面' : '直接启用脚本增强，不刷新页面';
+        button.setAttribute('aria-label', button.title);
+        button.addEventListener('click', function () {
+            try {
+                if (typeof GM_setValue === 'function') GM_setValue(UI_ENABLED_KEY, !UI_ENABLED);
+                else window.localStorage.setItem(UI_ENABLED_KEY, String(!UI_ENABLED));
+                UI_ENABLED = !UI_ENABLED;
+                stopEnhancements();
+                if (UI_ENABLED) {
+                    appStopped = false;
+                    startMainApp(true);
+                }
+                button.textContent = UI_ENABLED ? '停用增强' : '启用增强';
+                button.title = UI_ENABLED ? '直接恢复原站界面，不刷新页面' : '直接启用脚本增强，不刷新页面';
+                button.setAttribute('aria-label', button.title);
+            } catch (error) {
+                button.textContent = '保存失败，请重试';
+            }
+        });
+        const toggleBottom = DEBUG ? '48px' : '16px';
+        const style = document.createElement('style');
+        style.id = 'sth-ui-toggle-style';
+        style.textContent = '#sth-ui-toggle{display:block!important;visibility:visible!important;position:fixed!important;right:16px!important;bottom:' + toggleBottom + '!important;z-index:2147483647!important;margin:0!important;padding:10px 16px!important;height:auto!important;width:auto!important;border:1px solid #52617a!important;border-radius:999px!important;background:#182438!important;color:#edf3ff!important;font:14px/1.4 sans-serif!important;cursor:pointer!important;box-shadow:0 6px 24px #0005!important;opacity:1!important;}#sth-ui-toggle:focus-visible{outline:2px solid #7cc7ff!important;outline-offset:3px!important;}';
+        (document.head || document.documentElement).appendChild(style);
+        (document.body || document.documentElement).appendChild(button);
+    }
+
     function installDebugBadge() {
+        if (!DEBUG) return;
         const mountTarget = getMountTarget();
         if (!mountTarget || document.getElementById('sth-debug-badge')) return;
+        const css = '#sth-debug-badge{position:fixed;right:16px;bottom:12px;z-index:2147483647;padding:5px 10px;border-radius:999px;background:#173a2b;color:#fff;font:12px/1.2 monospace;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;}';
         if (typeof GM_addStyle === 'function') {
-            GM_addStyle('#sth-debug-badge{position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:6px 10px;border-radius:999px;background:' + (DEBUG ? '#173a2b' : '#3d2323') + ';color:#fff;font:12px/1.2 monospace;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;}');
+            GM_addStyle(css);
         } else {
             const style = document.createElement('style');
-            style.textContent = '#sth-debug-badge{position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:6px 10px;border-radius:999px;background:' + (DEBUG ? '#173a2b' : '#3d2323') + ';color:#fff;font:12px/1.2 monospace;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;}';
+            style.id = 'sth-debug-style';
+            style.textContent = css;
             (document.head || mountTarget).appendChild(style);
         }
         const badge = document.createElement('div');
         badge.id = 'sth-debug-badge';
-        badge.textContent = 'Sehuatang UI Debug: ' + (DEBUG ? 'ON' : 'OFF');
+        badge.textContent = 'Sehuatang UI Debug: ON';
         mountTarget.appendChild(badge);
     }
-
-    if (UI_ENABLED) installDebugBadge();
 
     let appStopped = false;
     const cleanupTasks = [];
     let enhancementGeneration = 0;
     const enhancementTimers = new Set();
+
     function enhancementTimeout(callback, delay) {
         const generation = enhancementGeneration;
         const timer = window.setTimeout(function () {
@@ -278,6 +408,7 @@
         enhancementTimers.add(timer);
         return timer;
     }
+
     function enhancementInterval(callback, delay) {
         const generation = enhancementGeneration;
         const timer = window.setInterval(function () {
@@ -286,6 +417,7 @@
         enhancementTimers.add(timer);
         return timer;
     }
+
     function enhancementLoad(callback, options) {
         const generation = enhancementGeneration;
         function onLoad(event) {
@@ -294,6 +426,34 @@
         window.addEventListener('load', onLoad, options);
         cleanupTasks.push(function () { window.removeEventListener('load', onLoad, options); });
     }
+
+    function watchStoredKey(key, callback) {
+        const generation = enhancementGeneration;
+        function invoke() {
+            if (generation === enhancementGeneration && !appStopped) callback();
+        }
+        let gmListenerId = null;
+        if (typeof GM_addValueChangeListener === 'function') {
+            try {
+                gmListenerId = GM_addValueChangeListener(key, function (_name, _oldValue, _newValue, remote) {
+                    if (remote) invoke();
+                });
+            } catch (error) {
+                debugLog('GM_addValueChangeListener failed', error);
+            }
+        }
+        function onStorage(event) {
+            if (!event || !event.key || event.key === key) invoke();
+        }
+        window.addEventListener('storage', onStorage);
+        cleanupTasks.push(function () {
+            window.removeEventListener('storage', onStorage);
+            if (gmListenerId !== null && typeof GM_removeValueChangeListener === 'function') {
+                try { GM_removeValueChangeListener(gmListenerId); } catch (error) {}
+            }
+        });
+    }
+
     function stopEnhancements() {
         if (stopAgeGateWatch) stopAgeGateWatch();
         appStopped = true;
@@ -306,25 +466,28 @@
         cleanupTasks.splice(0).forEach(function (cleanup) { cleanup(); });
         document.documentElement.classList.remove('sth-loading', 'sth-ready', 'sth-thread-loading', 'sth-thread-ready', 'sth-results');
         ['sth-app', 'sth-thread-app', 'sth-app-style', 'sth-thread-style', 'sth-search-style',
-            'sth-results-style', 'sth-results-toolbar', 'sth-results-tagbar', 'sth-results-empty', 'sth-debug-badge'].forEach(function (id) {
+            'sth-results-style', 'sth-results-toolbar', 'sth-results-tagbar', 'sth-results-empty',
+            'sth-lightbox', 'sth-debug-badge', 'sth-debug-style'].forEach(function (id) {
             const node = document.getElementById(id);
             if (node) node.remove();
         });
     }
 
-
     function revealOriginalPage(loadingClass, readyClass, appId) {
         appStopped = true;
         cleanupTasks.splice(0).forEach(function (cleanup) { cleanup(); });
         document.documentElement.classList.remove(loadingClass, readyClass);
-        [appId, 'sth-thread-style', 'sth-app-style', 'sth-search-style'].forEach(function (id) {
+        [appId, 'sth-thread-style', 'sth-app-style', 'sth-search-style', 'sth-lightbox'].forEach(function (id) {
             const node = document.getElementById(id);
             if (node) node.remove();
         });
         debugLog('restored original page', { url: location.href });
     }
 
-    const TAG_BAR_COLLAPSE_LIMIT = 14;
+    // -------------------------------------------------------------------------
+    // Tag & Keyword Filtering (Shared by Forum List & Search Results)
+    // -------------------------------------------------------------------------
+
     const TAG_BAR_STYLES = [
         '.sth-tagbar { flex: 1 0 100%; display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid rgba(120, 147, 196, 0.14); }',
         '.sth-tagbar-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }',
@@ -355,6 +518,14 @@
         '.sth-tag-action:hover { background: rgba(101, 129, 181, 0.24); border-color: rgba(137, 170, 232, 0.4); }',
         '.sth-tag-clear { border-color: rgba(255, 125, 148, 0.36); color: #ffd6dd; }',
         '.sth-tag-clear:hover { background: rgba(235, 87, 114, 0.22); border-color: rgba(255, 125, 148, 0.56); }',
+        '.sth-kw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
+        '.sth-kw-form { display: inline-flex; align-items: center; gap: 6px; }',
+        '.sth-kw-input { width: 170px; max-width: 100%; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.22); background: rgba(5, 9, 16, 0.45); color: #edf3ff; font: inherit; font-size: 12px; outline: none; }',
+        '.sth-kw-input::placeholder { color: #7f90ad; }',
+        '.sth-kw-input:focus { border-color: rgba(255, 125, 148, 0.52); box-shadow: 0 0 0 2px rgba(255, 125, 148, 0.14); }',
+        '.sth-kw-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255, 125, 148, 0.46); background: rgba(235, 87, 114, 0.18); color: #ffd6dd; font-size: 12px; line-height: 1.4; }',
+        '.sth-kw-remove { padding: 0 2px; border: 0; background: transparent; color: #ffd6dd; font: inherit; font-weight: 800; cursor: pointer; line-height: 1; }',
+        '.sth-kw-remove:hover { color: #fff; }',
         '.sth-empty-actions { margin-top: 14px; }'
     ].join('');
 
@@ -363,10 +534,11 @@
     }
 
     function normalizeTagFilterState(raw) {
-        const result = { include: [], exclude: [], mode: 'any' };
+        const result = { include: [], exclude: [], blockedKeywords: [], mode: 'any' };
         if (!raw || typeof raw !== 'object') return result;
         const excludeKeys = new Set();
         const includeKeys = new Set();
+        const keywordKeys = new Set();
         if (Array.isArray(raw.exclude)) {
             raw.exclude.forEach(function (item) {
                 const label = normalizeText(item);
@@ -385,48 +557,44 @@
                 result.include.push(label);
             });
         }
+        if (Array.isArray(raw.blockedKeywords)) {
+            raw.blockedKeywords.forEach(function (item) {
+                const label = normalizeText(item);
+                const key = normalizeTagKey(label);
+                if (!key || keywordKeys.has(key)) return;
+                keywordKeys.add(key);
+                result.blockedKeywords.push(label);
+            });
+        }
         result.mode = raw.mode === 'all' ? 'all' : 'any';
         return result;
     }
 
     function readTagFilters() {
         try {
-            let raw = null;
-            if (typeof GM_getValue === 'function') {
-                raw = GM_getValue(TAG_FILTER_KEY, null);
-            } else if (window.localStorage) {
-                raw = window.localStorage.getItem(TAG_FILTER_KEY);
-            }
+            let raw = readStoredValue(TAG_FILTER_KEY, null);
             if (typeof raw === 'string') raw = JSON.parse(raw);
             return normalizeTagFilterState(raw);
         } catch (error) {
             debugLog('failed to read tag filters', error);
-            return { include: [], exclude: [], mode: 'any' };
+            return { include: [], exclude: [], blockedKeywords: [], mode: 'any' };
         }
     }
 
     function saveTagFilters(filters) {
         const normalized = normalizeTagFilterState(filters);
-        try {
-            if (typeof GM_setValue === 'function') {
-                GM_setValue(TAG_FILTER_KEY, JSON.stringify(normalized));
-            } else if (window.localStorage) {
-                window.localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(normalized));
-            }
-        } catch (error) {
-            debugLog('failed to save tag filters', error);
-        }
+        writeStoredValue(TAG_FILTER_KEY, JSON.stringify(normalized));
         return normalized;
     }
 
-    function toggleTagFilterState(current, tag, action) {
+    function toggleTagFilterState(current, value, action) {
         const next = normalizeTagFilterState(current);
-        if (action === 'clear') return { include: [], exclude: [], mode: 'any' };
+        if (action === 'clear') return { include: [], exclude: [], blockedKeywords: [], mode: 'any' };
         if (action === 'mode') {
             next.mode = next.mode === 'all' ? 'any' : 'all';
             return next;
         }
-        const label = normalizeText(tag);
+        const label = normalizeText(value);
         const key = normalizeTagKey(label);
         if (!key) return next;
         const removeKey = function (list) {
@@ -449,25 +617,39 @@
                 next.include = removeKey(next.include);
                 next.exclude.push(label);
             }
+        } else if (action === 'add-keyword') {
+            if (!hasKey(next.blockedKeywords)) next.blockedKeywords.push(label);
+        } else if (action === 'remove-keyword') {
+            next.blockedKeywords = removeKey(next.blockedKeywords);
         }
         return next;
     }
 
     function hasActiveTagFilters(filters) {
         const normalized = normalizeTagFilterState(filters);
-        return normalized.include.length > 0 || normalized.exclude.length > 0;
+        return normalized.include.length > 0 || normalized.exclude.length > 0 || normalized.blockedKeywords.length > 0;
     }
 
-    function matchesTagFilters(itemTags, filters) {
+    function matchesTagFilters(itemTags, filters, itemText) {
         const normalized = normalizeTagFilterState(filters);
-        if (!normalized.include.length && !normalized.exclude.length) return true;
+        if (!normalized.include.length && !normalized.exclude.length && !normalized.blockedKeywords.length) return true;
         const keys = new Set();
+        const tagTextParts = [];
         (itemTags || []).forEach(function (tag) {
             const key = normalizeTagKey(tag);
-            if (key) keys.add(key);
+            if (!key) return;
+            keys.add(key);
+            tagTextParts.push(key);
         });
         for (let i = 0; i < normalized.exclude.length; i++) {
             if (keys.has(normalizeTagKey(normalized.exclude[i]))) return false;
+        }
+        if (normalized.blockedKeywords.length) {
+            const haystack = (tagTextParts.join(' ') + ' ' + normalizeTagKey(itemText || '')).trim();
+            for (let i = 0; i < normalized.blockedKeywords.length; i++) {
+                const kw = normalizeTagKey(normalized.blockedKeywords[i]);
+                if (kw && haystack.indexOf(kw) !== -1) return false;
+            }
         }
         if (!normalized.include.length) return true;
         if (normalized.mode === 'all') {
@@ -521,7 +703,7 @@
         const opts = options || {};
         const normalized = normalizeTagFilterState(filters);
         const entries = collectTagSummary(tagLists, normalized);
-        if (!entries.length) return '';
+        if (!entries.length && !normalized.blockedKeywords.length && !opts.alwaysShowKeywordInput) return '';
         const expanded = !!opts.expanded;
         const visibleEntries = [];
         if (expanded || entries.length <= TAG_BAR_COLLAPSE_LIMIT) {
@@ -544,6 +726,7 @@
         const summaryParts = [];
         if (normalized.include.length) summaryParts.push('仅看 ' + normalized.include.length);
         if (normalized.exclude.length) summaryParts.push('排除 ' + normalized.exclude.length);
+        if (normalized.blockedKeywords.length) summaryParts.push('屏蔽词 ' + normalized.blockedKeywords.length);
         if (summaryParts.length && typeof opts.visibleCount === 'number' && typeof opts.totalCount === 'number') {
             summaryParts.push('显示 ' + opts.visibleCount + ' / ' + opts.totalCount + ' 帖');
         }
@@ -581,19 +764,111 @@
                 ? '<button type="button" class="sth-tag-action" data-tag-action="mode" title="切换多个仅看标签的匹配方式">仅看匹配：' + (normalized.mode === 'all' ? '全部' : '任一') + '</button>'
                 : '',
             summaryParts.length
-                ? '<button type="button" class="sth-tag-action sth-tag-clear" data-tag-action="clear">清空标签</button>'
+                ? '<button type="button" class="sth-tag-action sth-tag-clear" data-tag-action="clear">清空筛选</button>'
                 : ''
         ].join('');
+        const keywordChipsHtml = normalized.blockedKeywords.map(function (kw) {
+            return '<span class="sth-kw-chip"><span>屏蔽词：' + escapeHtml(kw) + '</span>' +
+                '<button type="button" class="sth-kw-remove" data-tag-action="remove-keyword" data-tag="' + escapeHtml(kw) + '" aria-label="移除屏蔽词 ' + escapeHtml(kw) + '" title="移除屏蔽词">×</button></span>';
+        }).join('');
+        const keywordRowHtml = '<div class="sth-kw-row">' +
+            '<span class="sth-kw-form">' +
+            '<input class="sth-kw-input" data-block-kw-input="1" type="text" autocomplete="off" placeholder="+ 持久屏蔽词（如 LTX）" aria-label="添加持久屏蔽词">' +
+            '<button type="button" class="sth-tag-action" data-tag-action="add-keyword">屏蔽</button>' +
+            '</span>' +
+            keywordChipsHtml +
+            '</div>';
         return '<div class="sth-tagbar" data-tagbar="1">' +
             '<div class="sth-tagbar-head">' +
-            '<div class="sth-tagbar-meta"><span class="sth-tagbar-label">标签筛选</span><span class="sth-tagbar-hint">' +
-            escapeHtml(summaryParts.length ? summaryParts.join(' · ') : '点标签仅看 · 点 × 排除（自动保存）') +
+            '<div class="sth-tagbar-meta"><span class="sth-tagbar-label">标签与屏蔽</span><span class="sth-tagbar-hint">' +
+            escapeHtml(summaryParts.length ? summaryParts.join(' · ') : '点标签仅看 · 点 × 排除 · 屏蔽词模糊匹配标签与标题（自动保存并跨页同步）') +
             '</span></div>' +
             (controlsHtml ? '<div class="sth-tagbar-controls">' + controlsHtml + '</div>' : '') +
             '</div>' +
-            '<div class="sth-tag-list">' + chipsHtml + expandButton + '</div>' +
+            (chipsHtml || expandButton ? '<div class="sth-tag-list">' + chipsHtml + expandButton + '</div>' : '') +
+            keywordRowHtml +
             '</div>';
     }
+
+    // -------------------------------------------------------------------------
+    // Visited Thread Tracking & List Preferences
+    // -------------------------------------------------------------------------
+
+    function normalizeVisitedList(raw) {
+        const list = [];
+        const seen = new Set();
+        if (!Array.isArray(raw)) return list;
+        for (let i = 0; i < raw.length; i++) {
+            const id = String(raw[i] || '').trim();
+            if (!/^\d+$/.test(id) || seen.has(id)) continue;
+            seen.add(id);
+            list.push(id);
+        }
+        return list.length > MAX_VISITED_THREADS ? list.slice(list.length - MAX_VISITED_THREADS) : list;
+    }
+
+    function readVisitedThreads() {
+        try {
+            let raw = readStoredValue(VISITED_THREADS_KEY, null);
+            if (typeof raw === 'string') raw = JSON.parse(raw);
+            return new Set(normalizeVisitedList(raw));
+        } catch (error) {
+            debugLog('failed to read visited threads', error);
+            return new Set();
+        }
+    }
+
+    function markThreadsVisited(ids) {
+        const input = Array.isArray(ids) ? ids : [ids];
+        const valid = input.map(function (id) { return String(id || '').trim(); }).filter(function (id) { return /^\d+$/.test(id); });
+        if (!valid.length) return readVisitedThreads();
+        const existing = Array.from(readVisitedThreads());
+        const set = new Set(existing);
+        let changed = false;
+        for (let i = 0; i < valid.length; i++) {
+            if (!set.has(valid[i])) {
+                set.add(valid[i]);
+                existing.push(valid[i]);
+                changed = true;
+            }
+        }
+        if (changed) {
+            const trimmed = existing.length > MAX_VISITED_THREADS
+                ? existing.slice(existing.length - MAX_VISITED_THREADS)
+                : existing;
+            writeStoredValue(VISITED_THREADS_KEY, JSON.stringify(trimmed));
+            return new Set(trimmed);
+        }
+        return set;
+    }
+
+    function normalizeListPrefs(raw) {
+        const prefs = { sortMode: 'views', hideVisited: false };
+        if (!raw || typeof raw !== 'object') return prefs;
+        prefs.sortMode = raw.sortMode === 'default' ? 'default' : 'views';
+        prefs.hideVisited = !!raw.hideVisited;
+        return prefs;
+    }
+
+    function readListPrefs() {
+        try {
+            let raw = readStoredValue(LIST_PREFS_KEY, null);
+            if (typeof raw === 'string') raw = JSON.parse(raw);
+            return normalizeListPrefs(raw);
+        } catch (error) {
+            return { sortMode: 'views', hideVisited: false };
+        }
+    }
+
+    function saveListPrefs(prefs) {
+        const normalized = normalizeListPrefs(prefs);
+        writeStoredValue(LIST_PREFS_KEY, JSON.stringify(normalized));
+        return normalized;
+    }
+
+    // -------------------------------------------------------------------------
+    // Native Site Search & Cooldown
+    // -------------------------------------------------------------------------
 
     // Move the original nodes so Discuz handlers, hidden fields and form target survive.
     // Keep this panel outside .sth-shell, which is replaced during local filtering.
@@ -699,13 +974,17 @@
             const button = document.getElementById(id);
             const form = button && button.closest('form');
             if (!form) return null;
-            return { button: button, form: form, label: button.querySelector('strong') || button,
+            return {
+                button: button,
+                form: form,
+                label: button.querySelector('strong') || button,
                 text: (button.querySelector('strong') || button).textContent,
-                disabled: button.disabled };
+                disabled: button.disabled
+            };
         }).filter(Boolean);
         if (!controls.length) return;
         const style = document.createElement('style');
-        style.textContent = '#scbar_btn[data-sth-cooling],#scform_submit[data-sth-cooling]{width:auto!important;min-width:100px!important;background:#424853!important;border-color:#555e6d!important;color:#b5bac4!important;cursor:not-allowed!important;opacity:.7;}'+
+        style.textContent = '#scbar_btn[data-sth-cooling],#scform_submit[data-sth-cooling]{width:auto!important;min-width:100px!important;background:#424853!important;border-color:#555e6d!important;color:#b5bac4!important;cursor:not-allowed!important;opacity:.7;}' +
             '#scbar_btn[data-sth-cooling] strong,#scform_submit[data-sth-cooling] strong{display:block!important;line-height:1.2!important;white-space:nowrap!important;color:inherit!important;}';
         document.head.appendChild(style);
         function remaining() { return Math.max(0, Math.ceil((readDeadline() - Date.now()) / 1000)); }
@@ -757,6 +1036,10 @@
         update();
     }
 
+    // -------------------------------------------------------------------------
+    // Search Results Page Enhancement
+    // -------------------------------------------------------------------------
+
     function isPreferredSearchForum(href) {
         try {
             const url = new URL(href, location.href);
@@ -777,24 +1060,38 @@
         const rows = Array.from(content.querySelectorAll('li.pbw')).filter(function (row) {
             return !!row.querySelector('h3 a');
         });
-        const rowTags = rows.map(function (row) {
+        let visitedSet = readVisitedThreads();
+        const rowData = rows.map(function (row) {
             const link = row.querySelector('h3 a');
             const originalHtml = link.innerHTML;
             const originalTooltip = link.getAttribute('title');
+            const threadId = extractThreadId(link.href);
+            function onRowClick() {
+                if (!threadId) return;
+                visitedSet = markThreadsVisited(threadId);
+                row.setAttribute('data-sth-visited', '1');
+            }
+            link.addEventListener('click', onRowClick);
             cleanupTasks.push(function () {
+                link.removeEventListener('click', onRowClick);
                 link.innerHTML = originalHtml;
                 if (originalTooltip === null) link.removeAttribute('title');
                 else link.setAttribute('title', originalTooltip);
                 row.removeAttribute('data-sth-filtered');
+                row.removeAttribute('data-sth-visited');
             });
             const originalTitle = normalizeText(link.textContent);
             const title = formatThreadTitle(originalTitle);
             link.title = originalTitle;
             link.innerHTML = (title.code ? '<span class="sth-result-code">' + escapeHtml(title.code) + '</span>' : '') +
                 renderMetadataTags(title.tags, 'sth-result-code') +
-                title.actors.map(function (actor) { return '<span class="sth-result-actor">' + escapeHtml(actor) + '</span>'; }).join('') +
                 '<span>' + escapeHtml(title.title) + '</span>';
-            return title.tags || [];
+            return {
+                row: row,
+                threadId: threadId,
+                tags: title.tags || [],
+                originalTitle: originalTitle
+            };
         });
         const matches = rows.map(function (row) {
             return Array.from(row.querySelectorAll('p a[href]')).some(function (link) {
@@ -813,10 +1110,11 @@
             '.sth-results #scform_submit{opacity:1!important;filter:none!important;visibility:visible!important;}.sth-results #scform_submit[data-sth-cooling]{opacity:.7!important;}',
             '.sth-results #ct li.pbw h3{font-size:17px!important;font-weight:500!important;line-height:1.75!important;margin:0!important;}',
             '.sth-results #ct li.pbw h3 a{text-decoration:none!important;color:#f4f8ff!important;}',
+            '.sth-results #ct li.pbw[data-sth-visited]{opacity:.68;}',
+            '.sth-results #ct li.pbw[data-sth-visited] h3 a::after{content:"已读";display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;background:rgba(143,161,191,.18);color:#9cacbf;font-size:11px;font-weight:700;vertical-align:middle;}',
             '.sth-results #ct li.pbw p:not(:last-child){display:none!important;}.sth-results #ct li.pbw p:last-child{margin:10px 0 0!important;font-size:12px!important;}',
             '.sth-results #ct li.pbw p:last-child span,.sth-results #ct li.pbw p:last-child a{color:#9cacbf!important;text-decoration:none!important;}',
-            '.sth-result-code,.sth-result-actor{display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.5;vertical-align:middle;}',
-            '.sth-result-code{background:#d5ebff;color:#0d4f8d;}.sth-result-actor{background:#ffe5cb;color:#8f4f12;}',
+            '.sth-result-code{display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.5;vertical-align:middle;background:#d5ebff;color:#0d4f8d;}',
             '.sth-results #ct .mw{width:auto!important;min-width:0!important;max-width:none!important;}',
             '.sth-results #toptb,.sth-results #ft,.sth-results #scform_tb,.sth-results #quick_sch_menu,.sth-results #scform h1{display:none!important;}',
             '.sth-results .searchform{padding:22px 24px;margin-bottom:18px;border:1px solid #2b394e;border-radius:24px;background:rgba(12,18,30,.9);}',
@@ -851,7 +1149,7 @@
         tagbar.id = 'sth-results-tagbar';
         const empty = document.createElement('div');
         empty.id = 'sth-results-empty';
-        empty.textContent = '本页没有符合条件的结果。可显示全部、调整标签筛选，或继续查看下一页。';
+        empty.textContent = '本页没有符合条件的结果。可显示全部版块、调整标签筛选，或继续查看下一页。';
         const anchor = rows.length ? rows[0].parentNode : content.querySelector('h2');
         if (!anchor) return;
         anchor.parentNode.insertBefore(toolbar, anchor);
@@ -863,17 +1161,20 @@
         function updateResults() {
             let count = 0;
             const scopedTagLists = [];
-            rows.forEach(function (row, index) {
+            rowData.forEach(function (entry, index) {
+                if (entry.threadId && visitedSet.has(entry.threadId)) entry.row.setAttribute('data-sth-visited', '1');
+                else entry.row.removeAttribute('data-sth-visited');
                 const forumMatched = showAll || matches[index];
-                if (forumMatched) scopedTagLists.push(rowTags[index]);
-                const visible = forumMatched && matchesTagFilters(rowTags[index], tagFilters);
-                if (visible) { row.removeAttribute('data-sth-filtered'); count++; }
-                else row.setAttribute('data-sth-filtered', '1');
+                if (forumMatched) scopedTagLists.push(entry.tags);
+                const visible = forumMatched && matchesTagFilters(entry.tags, tagFilters, entry.originalTitle);
+                if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
+                else entry.row.setAttribute('data-sth-filtered', '1');
             });
             const tagbarHtml = renderTagFilterBar(scopedTagLists, tagFilters, {
                 expanded: tagsExpanded,
                 visibleCount: count,
-                totalCount: scopedTagLists.length
+                totalCount: scopedTagLists.length,
+                alwaysShowKeywordInput: rows.length > 0
             });
             tagbar.innerHTML = tagbarHtml;
             tagbar.hidden = !tagbarHtml;
@@ -884,6 +1185,13 @@
             toggle.setAttribute('aria-pressed', String(showAll));
             empty.hidden = count > 0;
         }
+        function addKeywordFromInput() {
+            const kwInput = tagbar.querySelector('[data-block-kw-input]');
+            const value = normalizeText(kwInput ? kwInput.value : '');
+            if (!value) return;
+            tagFilters = saveTagFilters(toggleTagFilterState(tagFilters, value, 'add-keyword'));
+            updateResults();
+        }
         tagbar.addEventListener('click', function (event) {
             const actionNode = event.target.closest('[data-tag-action]');
             if (!actionNode) return;
@@ -893,10 +1201,27 @@
                 updateResults();
                 return;
             }
+            if (action === 'add-keyword') {
+                addKeywordFromInput();
+                return;
+            }
             tagFilters = saveTagFilters(toggleTagFilterState(tagFilters, actionNode.getAttribute('data-tag') || '', action));
             updateResults();
         });
+        tagbar.addEventListener('keydown', function (event) {
+            if (event.key !== 'Enter' || !event.target.closest('[data-block-kw-input]')) return;
+            event.preventDefault();
+            addKeywordFromInput();
+        });
         toggle.addEventListener('click', function () { showAll = !showAll; updateResults(); });
+        watchStoredKey(TAG_FILTER_KEY, function () {
+            tagFilters = readTagFilters();
+            updateResults();
+        });
+        watchStoredKey(VISITED_THREADS_KEY, function () {
+            visitedSet = readVisitedThreads();
+            updateResults();
+        });
         updateResults();
         const originalLabel = input.getAttribute('aria-label');
         cleanupTasks.push(function () {
@@ -908,157 +1233,24 @@
         document.documentElement.classList.add('sth-results');
     }
 
-    function startMainApp(localToggle) {
-        installUiToggle();
-        if (!UI_ENABLED) return;
-        watchAgeGate(localToggle === true);
-        if (isAgeGatePage()) return;
-        if (!isHomePage) clearAgeGateTargetIfMatched();
-        installSearchCooldown();
-        if (location.pathname === '/search.php') {
-            const searchUrl = new URL(location.href);
-            if ((searchUrl.searchParams.get('mod') || 'forum') === 'forum' && searchUrl.searchParams.get('adv') !== 'yes') {
-                enhanceSearchResults();
-            }
-            return;
-        }
-        if (isHomePage) {
-            if (localToggle === true) return;
-            const target = consumeAgeGateTarget();
-            if (target && target !== location.href) {
-                debugLog('redirect home page back to age gate target', { target: target });
-                location.replace(target);
-            }
-            return;
-        }
-        if (!isThreadPage && !isForumPage) return;
-
-        if (isThreadPage) {
-const APP_ID = 'sth-thread-app';
-    const STYLE_ID = 'sth-thread-style';
-
-    function ensureStyles() {
-        if (document.getElementById(STYLE_ID)) return;
-        const style = document.createElement('style');
-        style.id = STYLE_ID;
-        style.textContent = [
-            ':root { color-scheme: dark; }',
-            'html.sth-thread-loading body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#' + APP_ID + '), html.sth-thread-ready body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#' + APP_ID + ') { display: none !important; }',
-            '#' + APP_ID + ', #' + APP_ID + ' * { visibility: visible !important; }',
-            'html, body { min-height: 100%; margin: 0; background: radial-gradient(circle at top, #1d2942 0%, #0c1018 45%, #06080c 100%) fixed !important; color: #edf3ff !important; }',
-            '#toptb, #hd, #nv, #mu, #scbar, #pt, #ft, #wp > *:not(#ct), .sd, .drag, .bm.lk, .nav, .boardnav, .returnboard, .scrolltopa, #scrolltop, #scrolltopbottom { display: none !important; }',
-            '#wp, #ct, .ct2, .mn { width: auto !important; margin: 0 !important; padding: 0 !important; background: transparent !important; border: 0 !important; }',
-            '#postlist, .pl.bm, .pgs, .pgbtn, .pg, .pgs.mtm.mbm.cl, .pgs.cl.mbm { display: none !important; }',
-            '#' + APP_ID + ' { max-width: 1320px; margin: 0 auto; padding: 28px 20px 44px; }',
-            '.sth-shell { display: grid; gap: 18px; }',
-            '.sth-hero { display: grid; gap: 16px; padding: 20px 24px; border: 1px solid rgba(130, 153, 194, 0.18); border-radius: 28px; background: linear-gradient(145deg, rgba(12, 18, 30, 0.9), rgba(8, 12, 20, 0.72)); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38); backdrop-filter: blur(12px); }',
-            '.sth-topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; }',
-            '.sth-brand { margin: 0; min-width: 0; font-size: clamp(24px, 3vw, 34px); line-height: 1.08; font-weight: 800; color: #f7fbff; word-break: break-word; }',
-            '.sth-nav { display: flex; gap: 10px; flex-wrap: wrap; justify-self: end; }',
-            '.sth-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; text-decoration: none; font: inherit; transition: transform .15s ease, background .15s ease; }',
-            '.sth-btn:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
-            '.sth-panel { padding: 22px 24px; border-radius: 24px; border: 1px solid rgba(120, 141, 181, 0.16); background: linear-gradient(180deg, rgba(12, 18, 30, 0.92), rgba(9, 13, 22, 0.78)); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24); }',
-            '.sth-title { margin: 0; color: #f4f8ff; font-size: clamp(22px, 3vw, 32px); line-height: 1.45; word-break: break-word; }',
-            '.sth-tag { display: inline-block; margin-right: 6px; margin-bottom: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
-            '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
-            '.sth-tag-actor { background: #ffe5cb; color: #8f4f12; }',
-            '.sth-section-title { margin: 0 0 12px; color: #f6f9ff; font-size: 18px; }',
-            '.sth-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }',
-            '.sth-gallery-item { display: block; overflow: hidden; border-radius: 20px; border: 1px solid rgba(120, 141, 181, 0.14); background: rgba(255, 255, 255, 0.02); }',
-            '.sth-gallery-item img { display: block; width: 100%; height: auto; }',
-            '.sth-magnet-list { display: grid; gap: 12px; }',
-            '.sth-magnet { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 14px 16px; border-radius: 18px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(120, 141, 181, 0.1); }',
-            '.sth-magnet-code { margin: 0; color: #d9e7ff; font-size: 13px; line-height: 1.7; word-break: break-all; white-space: pre-wrap; }',
-            '.sth-copy { min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; cursor: pointer; }',
-            '.sth-copy:hover { background: rgba(101, 129, 181, 0.2); }',
-            '.sth-empty { padding: 42px 18px; border-radius: 20px; border: 1px dashed rgba(125, 145, 186, 0.22); text-align: center; color: #8ea0bf; background: rgba(10, 14, 23, 0.55); }',
-            '@media (max-width: 800px) { #' + APP_ID + ' { padding: 18px 12px 30px; } .sth-hero, .sth-panel { padding: 18px 16px; border-radius: 22px; } .sth-topbar { grid-template-columns: 1fr; align-items: start; } .sth-nav { justify-self: start; } .sth-magnet { grid-template-columns: 1fr; } }'
-        ].join('');
-        document.head.appendChild(style);
-    }
-
-    function ensureAppRoot() {
-        let root = document.getElementById(APP_ID);
-        if (root) {
-            mountSiteSearch(root);
-            return root;
-        }
-        root = document.createElement('div');
-        root.id = APP_ID;
-        root.innerHTML = '<div class="sth-shell"></div>';
-        const mountTarget = getMountTarget();
-        if (!mountTarget) return null;
-        mountTarget.appendChild(root);
-        mountSiteSearch(root);
-        root.addEventListener('click', function (event) {
-            const button = event.target.closest('[data-copy]');
-            if (!button) return;
-            const value = button.getAttribute('data-copy') || '';
-            if (!value || !navigator.clipboard) return;
-            navigator.clipboard.writeText(value).then(function () {
-                button.textContent = '已复制';
-                enhancementTimeout(function () { button.textContent = '复制'; }, 1200);
-            });
-        });
-        return root;
-    }
-
-    function getThreadTitle() {
-        const node = document.querySelector('#thread_subject, .ts');
-        return normalizeText(node ? node.textContent : document.title.replace(/ - .*$/, ''));
-    }
-
-    function getFirstPageHref() {
-        const url = new URL(window.location.href);
-        const threadMatch = url.pathname.match(/thread-(\d+)-\d+-\d+\.html$/);
-        if (threadMatch) return url.origin + '/thread-' + threadMatch[1] + '-1-1.html';
-        url.searchParams.set('page', '1');
-        return url.toString();
-    }
-
-    function isFirstThreadPage() {
-        const url = new URL(window.location.href);
-        const match = url.pathname.match(/^\/thread-\d+-(\d+)-\d+\.html$/);
-        return Number(match ? match[1] : (url.searchParams.get('page') || '1')) === 1;
-    }
-
-    function getFirstPost() {
-        return document.querySelector('#postlist > div[id^="post_"]');
-    }
-
-    function getPostContentNode(post) {
-        return post ? post.querySelector('.t_f, td[id^="postmessage_"]') : null;
-    }
-
-    function getPostDate(post) {
-        const node = post ? post.querySelector('.authi em span[title], .authi em span span[title], .authi em') : null;
-        return getDateText(node);
-    }
-
-    function getPostTextWithBreaks(node) {
-        return node ? normalizeText(node.innerText || node.textContent || '') : '';
-    }
-
-    function extractImages(node) {
-        if (!node) return [];
-        const seen = new Set();
-        const images = [];
-        const list = node.querySelectorAll('img');
-        for (let i = 0; i < list.length; i++) {
-            const img = list[i];
-            const src = img.getAttribute('zoomfile') || img.getAttribute('file') || img.getAttribute('src') || '';
-            if (!src || /static\/image\/common\/none\.gif/.test(src) || seen.has(src)) continue;
-            seen.add(src);
-            images.push(src);
-        }
-        return images;
-    }
+    // -------------------------------------------------------------------------
+    // Thread Page Parsing & Helpers
+    // -------------------------------------------------------------------------
 
     function decodeHtmlEntities(value) {
         if (!value) return '';
-        const textarea = document.createElement('textarea');
-        textarea.innerHTML = value;
-        return textarea.value;
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const textarea = document.createElement('textarea');
+            textarea.innerHTML = value;
+            if (typeof textarea.value === 'string') return textarea.value;
+        }
+        return String(value)
+            .replace(/&amp;/gi, '&')
+            .replace(/&#38;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;/gi, "'");
     }
 
     function normalizeMagnetCandidate(value) {
@@ -1070,8 +1262,14 @@ const APP_ID = 'sth-thread-app';
             .replace(/magnet:\?\s*/gi, 'magnet:?')
             .replace(/\s*&\s*/g, '&')
             .replace(/(?:复制代码|复制链接|複製代碼|複製鏈接|复制|複製)+$/g, '')
+            .replace(/[.,;)\]]+$/g, '')
             .replace(/\s+/g, '')
             .trim();
+    }
+
+    function extractMagnetInfoHash(magnet) {
+        const match = String(magnet || '').match(/xt=urn:btih:([a-z0-9]{32,40})/i);
+        return match ? match[1].toLowerCase() : '';
     }
 
     function collectMagnetMatches(source) {
@@ -1092,59 +1290,31 @@ const APP_ID = 'sth-thread-app';
         return /\.torrent(?:[?#].*)?$/i.test(url || '');
     }
 
-    function extractDownloadLinks(node) {
-        if (!node) return [];
-        const candidates = [];
-        const seen = new Set();
-        const links = node.querySelectorAll('a[href], a[data-href]');
-
-        function push(url) {
-            const value = normalizeMagnetCandidate(decodeHtmlEntities(url));
-            if (!value || seen.has(value)) return;
-            if (!/^magnet:\?|^https?:\/\//i.test(value)) return;
-            if (looksLikeImageUrl(value)) return;
-            seen.add(value);
-            candidates.push(value);
-        }
-
-        for (let i = 0; i < links.length; i++) {
-            push(links[i].getAttribute('href'));
-            push(links[i].getAttribute('data-href'));
-        }
-
-        const magnets = candidates.filter(function (item) {
-            return /^magnet:\?/i.test(item);
-        });
-        if (magnets.length) return [magnets[magnets.length - 1]];
-
-        const httpLinks = candidates.filter(isHttpUrl);
-        const preferredHttpLinks = httpLinks.filter(function (item) {
-            return !isTorrentUrl(item);
-        });
-        if (preferredHttpLinks.length) return [preferredHttpLinks[preferredHttpLinks.length - 1]];
-        if (httpLinks.length) return [httpLinks[httpLinks.length - 1]];
-        return [];
-    }
-
     function extractMagnets(node) {
         if (!node) return [];
-        const collected = [];
-        const seen = new Set();
+        const order = [];
+        const byKey = new Map();
 
         function pushMagnet(value) {
             const normalized = normalizeMagnetCandidate(value);
-            if (!/^magnet:\?/i.test(normalized) || seen.has(normalized)) return;
-            seen.add(normalized);
-            collected.push(normalized);
+            if (!/^magnet:\?/i.test(normalized)) return;
+            const hash = extractMagnetInfoHash(normalized);
+            const key = hash ? ('btih:' + hash) : normalized.toLowerCase();
+            if (!byKey.has(key)) {
+                order.push(key);
+                byKey.set(key, normalized);
+            } else if (normalized.length > byKey.get(key).length) {
+                byKey.set(key, normalized);
+            }
         }
 
-        const linkedNodes = node.querySelectorAll('a[href], a[data-href], input[value], textarea');
+        const linkedNodes = node.querySelectorAll ? node.querySelectorAll('a[href], a[data-href], input[value], textarea') : [];
         for (let i = 0; i < linkedNodes.length; i++) {
             const current = linkedNodes[i];
             const directValues = [
-                current.getAttribute('href'),
-                current.getAttribute('data-href'),
-                current.getAttribute('value'),
+                current.getAttribute ? current.getAttribute('href') : '',
+                current.getAttribute ? current.getAttribute('data-href') : '',
+                current.getAttribute ? current.getAttribute('value') : '',
                 current.value,
                 current.textContent
             ];
@@ -1160,179 +1330,489 @@ const APP_ID = 'sth-thread-app';
             for (let j = 0; j < matches.length; j++) pushMagnet(matches[j]);
         }
 
-        const unique = collected;
-        return unique.length > 1 ? [unique[unique.length - 1]] : unique;
+        return order.map(function (key) { return byKey.get(key); });
     }
 
-    function renderTitle(title) {
-        const parts = [];
-        if (title.code) parts.push('<span class="sth-tag sth-tag-code">' + escapeHtml(title.code) + '</span>');
-        parts.push(renderMetadataTags(title.tags, 'sth-tag sth-tag-code'));
-        for (let i = 0; i < title.actors.length; i++) {
-            parts.push('<span class="sth-tag sth-tag-actor">' + escapeHtml(title.actors[i]) + '</span>');
+    function extractDownloadLinks(node) {
+        if (!node) return [];
+        const candidates = [];
+        const seen = new Set();
+        const links = node.querySelectorAll ? node.querySelectorAll('a[href], a[data-href]') : [];
+
+        function push(url) {
+            const value = normalizeMagnetCandidate(decodeHtmlEntities(url));
+            if (!value || seen.has(value)) return;
+            if (!/^magnet:\?|^https?:\/\//i.test(value)) return;
+            if (looksLikeImageUrl(value)) return;
+            if (/^https?:\/\/(?:www\.)?sehuatang\.org\/(?:forum|thread|home|space|member|misc|search)/i.test(value)) return;
+            seen.add(value);
+            candidates.push(value);
         }
-        parts.push('<span>' + escapeHtml(title.title) + '</span>');
-        return parts.join('');
+
+        for (let i = 0; i < links.length; i++) {
+            push(links[i].getAttribute('href'));
+            push(links[i].getAttribute('data-href'));
+        }
+
+        const magnets = candidates.filter(function (item) {
+            return /^magnet:\?/i.test(item);
+        });
+        if (magnets.length) return magnets;
+
+        const httpLinks = candidates.filter(isHttpUrl);
+        const preferredHttpLinks = httpLinks.filter(function (item) {
+            return !isTorrentUrl(item);
+        });
+        return preferredHttpLinks.length ? preferredHttpLinks : httpLinks;
     }
 
-    function renderGallery(images) {
-        if (!images.length) return '<div class="sth-empty">未识别到预览图片</div>';
-        return '<div class="sth-gallery">' + images.map(function (src) {
-            return '<a class="sth-gallery-item" href="' + escapeHtml(src) + '" target="_blank" rel="noreferrer"><img src="' + escapeHtml(src) + '" loading="lazy"></a>';
-        }).join('') + '</div>';
-    }
-
-    function renderMagnets(magnets) {
-        if (!magnets.length) return '<div class="sth-empty">未识别到磁力链接</div>';
-        return '<div class="sth-magnet-list">' + magnets.map(function (item) {
-            return '<div class="sth-magnet"><pre class="sth-magnet-code">' + escapeHtml(item) + '</pre><button class="sth-copy" data-copy="' + escapeHtml(item) + '">复制</button></div>';
-        }).join('') + '</div>';
-    }
-
-    function finishRender() {
-        debugLog('thread render complete', { url: location.href });
-        document.documentElement.classList.remove('sth-thread-loading');
-        document.documentElement.classList.add('sth-thread-ready');
-    }
-
-    function failThreadRender() {
-        debugLog('thread render failed, fallback to original page', { url: location.href });
-        revealOriginalPage('sth-thread-loading', 'sth-thread-ready', APP_ID);
-    }
-
-    function retryThreadRender(attempt) {
-        const nextAttempt = typeof attempt === 'number' ? attempt : 1;
-        if (nextAttempt > 4) return renderApp(true);
-        debugLog('retry thread render for magnet detection', { attempt: nextAttempt, url: location.href });
-        enhancementTimeout(function () {
-            renderApp(false, nextAttempt);
-        }, nextAttempt * 500);
-        return false;
-    }
-
-    function renderNoFirstPage() {
-        if (appStopped) return;
+    function extractPostSummaryLines(contentNode, rawTitle) {
+        if (!contentNode) return [];
+        let rawText = '';
         try {
-            debugLog('thread no first post content', { url: location.href });
-            const root = ensureAppRoot();
-            if (!root) return failThreadRender();
-            const shell = root.querySelector('.sth-shell');
-            shell.innerHTML = '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand">' + escapeHtml(getThreadTitle()) + '</h1><div class="sth-nav"><a class="sth-btn" href="https://sehuatang.org/forum-103-1.html">返回列表</a><a class="sth-btn" href="' + escapeHtml(getFirstPageHref()) + '">前往帖子第一页</a></div></div></section><section class="sth-panel"><div class="sth-empty">当前页没有楼主一楼内容，请打开帖子第一页查看。</div></section>';
-            finishRender();
+            if (typeof contentNode.cloneNode === 'function') {
+                const clone = contentNode.cloneNode(true);
+                if (clone.querySelectorAll) {
+                    const noise = clone.querySelectorAll('script, style, .blockcode, .tip, .aimg_tip, .attach_nopermission, .pstatus, ignore_js_op');
+                    for (let i = 0; i < noise.length; i++) {
+                        if (noise[i].remove) noise[i].remove();
+                    }
+                }
+                rawText = clone.innerText || clone.textContent || '';
+            } else {
+                rawText = contentNode.innerText || contentNode.textContent || '';
+            }
         } catch (error) {
-            debugLog('renderNoFirstPage exception', error);
-            failThreadRender();
+            rawText = contentNode.innerText || contentNode.textContent || '';
         }
+        const titleKey = normalizeText(rawTitle).toLowerCase();
+        const seen = new Set();
+        const lines = [];
+        let totalChars = 0;
+        const parts = String(rawText).split(/\r?\n/);
+        for (let i = 0; i < parts.length; i++) {
+            const line = normalizeText(parts[i]);
+            if (!line || line.length < 2) continue;
+            if (/^magnet:\?/i.test(line) || /^https?:\/\/\S+$/i.test(line)) continue;
+            if (/^(?:复制代码|复制链接|下载附件|保存到相册|上传|本帖最后由|影片预览|预览图|下载地址|磁力链接)[：:]*$/i.test(line)) continue;
+            if (/\d+(?:\.\d+)?\s*(?:KB|MB|GB)\s*,\s*下载次数/i.test(line)) continue;
+            const key = line.toLowerCase();
+            if (key === titleKey || seen.has(key)) continue;
+            seen.add(key);
+            const clipped = line.length > 180 ? line.slice(0, 179) + '…' : line;
+            if (totalChars + clipped.length > 600 || lines.length >= 8) break;
+            lines.push(clipped);
+            totalChars += clipped.length;
+        }
+        return lines;
     }
 
-    function renderApp(forceRender, attempt) {
-        if (appStopped) return false;
-        try {
-            const post = getFirstPost();
-            const root = ensureAppRoot();
-            if (!root) return false;
-            const shell = root.querySelector('.sth-shell');
-            if (!post || !getPostContentNode(post)) return renderNoFirstPage();
-            const contentNode = getPostContentNode(post);
-            const title = formatThreadTitle(getThreadTitle());
-            const images = extractImages(contentNode);
-            const magnets = extractMagnets(contentNode);
-            const downloadLinks = magnets.length ? magnets : extractDownloadLinks(contentNode);
-            if (!forceRender && !downloadLinks.length) return retryThreadRender((attempt || 0) + 1);
-            debugLog('thread render start', { title: title, imageCount: images.length, magnetCount: magnets.length, downloadCount: downloadLinks.length, url: location.href });
-            shell.innerHTML = [
-                '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="https://sehuatang.org/forum-103-1.html">返回列表</a></div></div></section>',
-                '<section class="sth-panel"><h3 class="sth-section-title">下载链接</h3>' + renderMagnets(downloadLinks) + '</section>',
-                '<section class="sth-panel"><h3 class="sth-section-title">预览图片</h3>' + renderGallery(images) + '</section>'
+    // -------------------------------------------------------------------------
+    // Thread Page App
+    // -------------------------------------------------------------------------
+
+    function initThreadPage() {
+        const APP_ID = 'sth-thread-app';
+        const STYLE_ID = 'sth-thread-style';
+        let currentImages = [];
+        let lightboxIndex = -1;
+
+        function ensureStyles() {
+            if (document.getElementById(STYLE_ID)) return;
+            const style = document.createElement('style');
+            style.id = STYLE_ID;
+            style.textContent = [
+                ':root { color-scheme: dark; }',
+                'html.sth-thread-loading body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#sth-lightbox):not(#' + APP_ID + '), html.sth-thread-ready body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#sth-lightbox):not(#' + APP_ID + ') { display: none !important; }',
+                '#' + APP_ID + ', #' + APP_ID + ' *, #sth-lightbox, #sth-lightbox * { visibility: visible !important; }',
+                'html, body { min-height: 100%; margin: 0; background: radial-gradient(circle at top, #1d2942 0%, #0c1018 45%, #06080c 100%) fixed !important; color: #edf3ff !important; }',
+                '#toptb, #hd, #nv, #mu, #scbar, #pt, #ft, #wp > *:not(#ct), .sd, .drag, .bm.lk, .nav, .boardnav, .returnboard, .scrolltopa, #scrolltop, #scrolltopbottom { display: none !important; }',
+                '#wp, #ct, .ct2, .mn { width: auto !important; margin: 0 !important; padding: 0 !important; background: transparent !important; border: 0 !important; }',
+                '#postlist, .pl.bm, .pgs, .pgbtn, .pg, .pgs.mtm.mbm.cl, .pgs.cl.mbm { display: none !important; }',
+                '#' + APP_ID + ' { max-width: 1320px; margin: 0 auto; padding: 28px 20px 44px; }',
+                '.sth-shell { display: grid; gap: 18px; }',
+                '.sth-hero { display: grid; gap: 14px; padding: 20px 24px; border: 1px solid rgba(130, 153, 194, 0.18); border-radius: 28px; background: linear-gradient(145deg, rgba(12, 18, 30, 0.9), rgba(8, 12, 20, 0.72)); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38); backdrop-filter: blur(12px); }',
+                '.sth-topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 14px; }',
+                '.sth-brand { margin: 0; min-width: 0; font-size: clamp(22px, 2.8vw, 32px); line-height: 1.35; font-weight: 800; color: #f7fbff; word-break: break-word; }',
+                '.sth-thread-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: #8fa1bf; font-size: 13px; }',
+                '.sth-nav { display: flex; gap: 10px; flex-wrap: wrap; justify-self: end; }',
+                '.sth-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; text-decoration: none; font: inherit; cursor: pointer; transition: transform .15s ease, background .15s ease; }',
+                '.sth-btn:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
+                '.sth-panel { padding: 22px 24px; border-radius: 24px; border: 1px solid rgba(120, 141, 181, 0.16); background: linear-gradient(180deg, rgba(12, 18, 30, 0.92), rgba(9, 13, 22, 0.78)); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24); }',
+                '.sth-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }',
+                '.sth-section-title { margin: 0; color: #f6f9ff; font-size: 18px; }',
+                '.sth-tag { display: inline-block; margin-right: 6px; margin-bottom: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
+                '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
+                '.sth-tag-copy { border: 0; cursor: pointer; transition: transform .12s ease, background .15s ease; }',
+                '.sth-tag-copy:hover { transform: translateY(-1px); background: #bae0ff; }',
+                '.sth-info-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; color: #c7d6ee; font-size: 14px; line-height: 1.65; }',
+                '.sth-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }',
+                '.sth-gallery-item { display: block; padding: 0; overflow: hidden; border-radius: 20px; border: 1px solid rgba(120, 141, 181, 0.14); background: rgba(255, 255, 255, 0.02); cursor: zoom-in; transition: transform .16s ease, border-color .16s ease; }',
+                '.sth-gallery-item:hover { transform: translateY(-2px); border-color: rgba(124, 199, 255, 0.42); }',
+                '.sth-gallery-item img { display: block; width: 100%; height: auto; }',
+                '.sth-magnet-list { display: grid; gap: 12px; }',
+                '.sth-magnet { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 18px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(120, 141, 181, 0.1); }',
+                '.sth-magnet-code { margin: 0; color: #d9e7ff; font-size: 13px; line-height: 1.7; word-break: break-all; white-space: pre-wrap; }',
+                '.sth-magnet-actions { display: flex; flex-wrap: wrap; gap: 8px; }',
+                '.sth-copy { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.2); background: rgba(87, 112, 157, 0.16); color: #e3ecff; text-decoration: none; font: inherit; font-size: 13px; cursor: pointer; transition: background .15s ease; }',
+                '.sth-copy:hover { background: rgba(101, 129, 181, 0.28); }',
+                '.sth-empty { padding: 42px 18px; border-radius: 20px; border: 1px dashed rgba(125, 145, 186, 0.22); text-align: center; color: #8ea0bf; background: rgba(10, 14, 23, 0.55); }',
+                '#sth-lightbox { position: fixed; inset: 0; z-index: 2147483646; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; background: rgba(5, 8, 14, 0.92); backdrop-filter: blur(8px); }',
+                '#sth-lightbox[hidden] { display: none !important; }',
+                '.sth-lb-stage { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; max-width: 92vw; max-height: 80vh; }',
+                '.sth-lb-img { max-width: 100%; max-height: 80vh; border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6); object-fit: contain; }',
+                '.sth-lb-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; color: #dce7fb; font-size: 13px; }',
+                '@media (max-width: 800px) { #' + APP_ID + ' { padding: 18px 12px 30px; } .sth-hero, .sth-panel { padding: 18px 16px; border-radius: 22px; } .sth-topbar { grid-template-columns: 1fr; align-items: start; } .sth-nav { justify-self: start; } .sth-magnet { grid-template-columns: 1fr; } }'
             ].join('');
-            finishRender();
-            return true;
-        } catch (error) {
-            debugLog('thread render exception', error);
-            failThreadRender();
+            document.head.appendChild(style);
+        }
+
+        function closeLightbox() {
+            lightboxIndex = -1;
+            const box = document.getElementById('sth-lightbox');
+            if (box) box.hidden = true;
+        }
+
+        function renderLightbox() {
+            if (lightboxIndex < 0 || lightboxIndex >= currentImages.length) {
+                closeLightbox();
+                return;
+            }
+            let box = document.getElementById('sth-lightbox');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'sth-lightbox';
+                box.setAttribute('role', 'dialog');
+                box.setAttribute('aria-modal', 'true');
+                box.setAttribute('aria-label', '图片预览');
+                box.addEventListener('click', function (event) {
+                    if (event.target === box) { closeLightbox(); return; }
+                    const actionNode = event.target.closest('[data-lb-action]');
+                    if (!actionNode) return;
+                    const action = actionNode.getAttribute('data-lb-action');
+                    if (action === 'close') closeLightbox();
+                    else if (action === 'prev') openLightbox((lightboxIndex - 1 + currentImages.length) % currentImages.length);
+                    else if (action === 'next') openLightbox((lightboxIndex + 1) % currentImages.length);
+                });
+                const mountTarget = getMountTarget();
+                if (!mountTarget) return;
+                mountTarget.appendChild(box);
+            }
+            const src = currentImages[lightboxIndex];
+            box.innerHTML = '<div class="sth-lb-stage"><img class="sth-lb-img" src="' + escapeHtml(src) + '" alt="预览图 ' + (lightboxIndex + 1) + '"></div>' +
+                '<div class="sth-lb-bar">' +
+                (currentImages.length > 1 ? '<button type="button" class="sth-copy" data-lb-action="prev">← 上一张</button>' : '') +
+                '<span>' + (lightboxIndex + 1) + ' / ' + currentImages.length + '</span>' +
+                (currentImages.length > 1 ? '<button type="button" class="sth-copy" data-lb-action="next">下一张 →</button>' : '') +
+                '<a class="sth-copy" href="' + escapeHtml(src) + '" target="_blank" rel="noreferrer">新标签打开原图</a>' +
+                '<button type="button" class="sth-copy" data-lb-action="close">关闭 (Esc)</button>' +
+                '</div>';
+            box.hidden = false;
+        }
+
+        function openLightbox(index) {
+            if (!currentImages.length) return;
+            lightboxIndex = Math.max(0, Math.min(currentImages.length - 1, index));
+            renderLightbox();
+        }
+
+        function onThreadKeydown(event) {
+            if (lightboxIndex < 0) return;
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeLightbox();
+            } else if (event.key === 'ArrowLeft' && currentImages.length > 1) {
+                event.preventDefault();
+                openLightbox((lightboxIndex - 1 + currentImages.length) % currentImages.length);
+            } else if (event.key === 'ArrowRight' && currentImages.length > 1) {
+                event.preventDefault();
+                openLightbox((lightboxIndex + 1) % currentImages.length);
+            }
+        }
+
+        function ensureAppRoot() {
+            let root = document.getElementById(APP_ID);
+            if (root) {
+                mountSiteSearch(root);
+                return root;
+            }
+            root = document.createElement('div');
+            root.id = APP_ID;
+            root.innerHTML = '<div class="sth-shell"></div>';
+            const mountTarget = getMountTarget();
+            if (!mountTarget) return null;
+            mountTarget.appendChild(root);
+            mountSiteSearch(root);
+            root.addEventListener('click', function (event) {
+                const copyButton = event.target.closest('[data-copy]');
+                if (copyButton) {
+                    const value = copyButton.getAttribute('data-copy') || '';
+                    if (!value) return;
+                    const originalText = copyButton.getAttribute('data-copy-label') || copyButton.textContent;
+                    copyButton.setAttribute('data-copy-label', originalText);
+                    copyTextWithFallback(value).then(function (ok) {
+                        copyButton.textContent = ok ? '已复制' : '复制失败';
+                        enhancementTimeout(function () { copyButton.textContent = originalText; }, 1200);
+                    });
+                    return;
+                }
+                const galleryItem = event.target.closest('[data-gallery-index]');
+                if (galleryItem) {
+                    event.preventDefault();
+                    const idx = Number(galleryItem.getAttribute('data-gallery-index'));
+                    if (Number.isFinite(idx)) openLightbox(idx);
+                }
+            });
+            document.addEventListener('keydown', onThreadKeydown);
+            cleanupTasks.push(function () {
+                document.removeEventListener('keydown', onThreadKeydown);
+                closeLightbox();
+            });
+            return root;
+        }
+
+        function getThreadTitle() {
+            const node = document.querySelector('#thread_subject, .ts');
+            return normalizeText(node ? node.textContent : document.title.replace(/ - .*$/, ''));
+        }
+
+        function getFirstPageHref() {
+            const url = new URL(window.location.href);
+            const threadMatch = url.pathname.match(/thread-(\d+)-\d+-\d+\.html$/);
+            if (threadMatch) return url.origin + '/thread-' + threadMatch[1] + '-1-1.html';
+            url.searchParams.set('page', '1');
+            return url.toString();
+        }
+
+        function isFirstThreadPage() {
+            const url = new URL(window.location.href);
+            const match = url.pathname.match(/^\/thread-\d+-(\d+)-\d+\.html$/);
+            return Number(match ? match[1] : (url.searchParams.get('page') || '1')) === 1;
+        }
+
+        function getFirstPost() {
+            return document.querySelector('#postlist > div[id^="post_"]');
+        }
+
+        function getPostContentNode(post) {
+            return post ? post.querySelector('.t_f, td[id^="postmessage_"]') : null;
+        }
+
+        function getPostDate(post) {
+            const node = post ? post.querySelector('.authi em span[title], .authi em span span[title], .authi em') : null;
+            return getDateText(node).replace(/^发表于\s*/, '');
+        }
+
+        function extractImages(node) {
+            if (!node) return [];
+            const seen = new Set();
+            const images = [];
+            const list = node.querySelectorAll('img');
+            for (let i = 0; i < list.length; i++) {
+                const img = list[i];
+                const src = img.getAttribute('zoomfile') || img.getAttribute('file') || img.getAttribute('src') || '';
+                if (!src || /static\/image\/common\/none\.gif/.test(src) || seen.has(src)) continue;
+                seen.add(src);
+                images.push(src);
+            }
+            return images;
+        }
+
+        function renderTitle(title) {
+            const parts = [];
+            if (title.code) {
+                parts.push('<button type="button" class="sth-tag sth-tag-code sth-tag-copy" data-copy="' + escapeHtml(title.code) + '" title="点击复制番号 ' + escapeHtml(title.code) + '">' + escapeHtml(title.code) + '</button>');
+            }
+            parts.push(renderMetadataTags(title.tags, 'sth-tag sth-tag-code'));
+            parts.push('<span>' + escapeHtml(title.title) + '</span>');
+            return parts.join('');
+        }
+
+        function renderGallery(images) {
+            if (!images.length) return '<div class="sth-empty">未识别到预览图片</div>';
+            return '<div class="sth-gallery">' + images.map(function (src, index) {
+                return '<a class="sth-gallery-item" data-gallery-index="' + index + '" href="' + escapeHtml(src) + '" target="_blank" rel="noreferrer" title="点击灯箱放大预览"><img src="' + escapeHtml(src) + '" loading="lazy"></a>';
+            }).join('') + '</div>';
+        }
+
+        function renderDownloads(links) {
+            if (!links.length) return '<div class="sth-empty">未识别到磁力或下载链接</div>';
+            return '<div class="sth-magnet-list">' + links.map(function (item) {
+                const isMagnet = /^magnet:\?/i.test(item);
+                const openAttr = isMagnet ? '' : ' target="_blank" rel="noreferrer"';
+                return '<div class="sth-magnet">' +
+                    '<pre class="sth-magnet-code">' + escapeHtml(item) + '</pre>' +
+                    '<div class="sth-magnet-actions">' +
+                    '<button type="button" class="sth-copy" data-copy="' + escapeHtml(item) + '">复制</button>' +
+                    '<a class="sth-copy" href="' + escapeHtml(item) + '"' + openAttr + '>打开</a>' +
+                    '</div></div>';
+            }).join('') + '</div>';
+        }
+
+        function finishRender() {
+            debugLog('thread render complete', { url: location.href });
+            document.documentElement.classList.remove('sth-thread-loading');
+            document.documentElement.classList.add('sth-thread-ready');
+        }
+
+        function failThreadRender() {
+            debugLog('thread render failed, fallback to original page', { url: location.href });
+            revealOriginalPage('sth-thread-loading', 'sth-thread-ready', APP_ID);
+        }
+
+        function retryThreadRender(attempt) {
+            const nextAttempt = typeof attempt === 'number' ? attempt : 1;
+            if (nextAttempt > 4) return renderApp(true);
+            debugLog('retry thread render for magnet detection', { attempt: nextAttempt, url: location.href });
+            enhancementTimeout(function () {
+                renderApp(false, nextAttempt);
+            }, nextAttempt * 500);
             return false;
         }
-    }
 
-    function waitForThreadContent() {
-        let settled = false;
-        let fallbackTimer = 0;
-
-        function finalizeWithoutContent() {
-            if (settled || appStopped) return;
-            settled = true;
-            if (isFirstThreadPage()) {
-                debugLog('thread first page content timeout, fallback to original page', { url: location.href });
+        function renderNoFirstPage() {
+            if (appStopped) return;
+            try {
+                debugLog('thread no first post content', { url: location.href });
+                const root = ensureAppRoot();
+                if (!root) return failThreadRender();
+                const shell = root.querySelector('.sth-shell');
+                shell.innerHTML = '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand">' + escapeHtml(getThreadTitle()) + '</h1><div class="sth-nav"><a class="sth-btn" href="' + escapeHtml(getForumListUrl()) + '">返回列表</a><a class="sth-btn" href="' + escapeHtml(getFirstPageHref()) + '">前往帖子第一页</a></div></div></section><section class="sth-panel"><div class="sth-empty">当前页没有楼主一楼内容，请打开帖子第一页查看。</div></section>';
+                finishRender();
+            } catch (error) {
+                debugLog('renderNoFirstPage exception', error);
                 failThreadRender();
-                return;
             }
-            renderNoFirstPage();
         }
 
-        function tryRender() {
-            if (settled || appStopped) return;
-            const post = getFirstPost();
-            if (!post || !getPostContentNode(post)) {
-                debugLog('thread content not ready yet', { hasPost: !!post, hasContent: !!getPostContentNode(post), url: location.href });
+        function renderApp(forceRender, attempt) {
+            if (appStopped) return false;
+            try {
+                const post = getFirstPost();
+                const root = ensureAppRoot();
+                if (!root) return false;
+                const shell = root.querySelector('.sth-shell');
+                if (!post || !getPostContentNode(post)) return renderNoFirstPage();
+                const contentNode = getPostContentNode(post);
+                const rawTitle = getThreadTitle();
+                const title = formatThreadTitle(rawTitle);
+                const images = extractImages(contentNode);
+                const magnets = extractMagnets(contentNode);
+                const downloadLinks = magnets.length ? magnets : extractDownloadLinks(contentNode);
+                if (!forceRender && !downloadLinks.length) return retryThreadRender((attempt || 0) + 1);
+                const postDate = getPostDate(post);
+                const summaryLines = extractPostSummaryLines(contentNode, rawTitle);
+                currentImages = images.slice();
+                const threadId = extractThreadId(location.href);
+                if (threadId) markThreadsVisited(threadId);
+                debugLog('thread render start', { title: title, imageCount: images.length, magnetCount: magnets.length, downloadCount: downloadLinks.length, url: location.href });
+                const copyAllButton = downloadLinks.length > 1
+                    ? '<button type="button" class="sth-copy" data-copy="' + escapeHtml(downloadLinks.join('\n')) + '">复制全部 (' + downloadLinks.length + ')</button>'
+                    : '';
+                const infoPanel = summaryLines.length
+                    ? '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">帖子简介</h3></div><ul class="sth-info-list">' +
+                        summaryLines.map(function (line) { return '<li>' + escapeHtml(line) + '</li>'; }).join('') +
+                        '</ul></section>'
+                    : '';
+                const metaParts = [];
+                if (postDate) metaParts.push('发布时间：' + postDate);
+                if (images.length) metaParts.push('预览图 ' + images.length + ' 张（点击可放大）');
+                if (title.code) metaParts.push('点击番号可一键复制');
+                shell.innerHTML = [
+                    '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="' + escapeHtml(getForumListUrl()) + '">返回列表</a></div></div>' +
+                    (metaParts.length ? '<div class="sth-thread-meta">' + escapeHtml(metaParts.join(' · ')) + '</div>' : '') +
+                    '</section>',
+                    infoPanel,
+                    '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">下载链接</h3>' + copyAllButton + '</div>' + renderDownloads(downloadLinks) + '</section>',
+                    '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">预览图片</h3></div>' + renderGallery(images) + '</section>'
+                ].join('');
+                finishRender();
+                return true;
+            } catch (error) {
+                debugLog('thread render exception', error);
+                failThreadRender();
                 return false;
             }
-            settled = true;
-            renderApp();
-            return true;
         }
 
-        if (!isFirstThreadPage()) {
-            renderNoFirstPage();
-            return;
-        }
-        if (tryRender()) return;
+        function waitForThreadContent() {
+            let settled = false;
+            let fallbackTimer = 0;
 
-        const observer = new MutationObserver(function () {
-            if (tryRender()) observer.disconnect();
-        });
+            function finalizeWithoutContent() {
+                if (settled || appStopped) return;
+                settled = true;
+                if (isFirstThreadPage()) {
+                    debugLog('thread first page content timeout, fallback to original page', { url: location.href });
+                    failThreadRender();
+                    return;
+                }
+                renderNoFirstPage();
+            }
 
-        cleanupTasks.push(function () {
-            settled = true;
-            observer.disconnect();
-            window.clearInterval(pollTimer);
-            window.clearTimeout(fallbackTimer);
-        });
-        observer.observe(document.documentElement, {
-            childList: true,
-            subtree: true
-        });
+            function tryRender() {
+                if (settled || appStopped) return false;
+                const post = getFirstPost();
+                if (!post || !getPostContentNode(post)) {
+                    debugLog('thread content not ready yet', { hasPost: !!post, hasContent: !!getPostContentNode(post), url: location.href });
+                    return false;
+                }
+                settled = true;
+                renderApp();
+                return true;
+            }
 
-        const pollTimer = enhancementInterval(function () {
-            if (!tryRender()) return;
-            observer.disconnect();
-            window.clearInterval(pollTimer);
-            window.clearTimeout(fallbackTimer);
-        }, THREAD_POLL_INTERVAL);
-
-        fallbackTimer = enhancementTimeout(function () {
-            debugLog('thread content wait timeout', { url: location.href });
-            observer.disconnect();
-            window.clearInterval(pollTimer);
-            finalizeWithoutContent();
-        }, THREAD_WAIT_TIMEOUT);
-
-        enhancementLoad( function () {
-            if (tryRender()) {
-                observer.disconnect();
-                window.clearInterval(pollTimer);
-                window.clearTimeout(fallbackTimer);
+            if (!isFirstThreadPage()) {
+                renderNoFirstPage();
                 return;
             }
-            enhancementTimeout(function () {
+            if (tryRender()) return;
+
+            const observer = new MutationObserver(function () {
+                if (tryRender()) observer.disconnect();
+            });
+
+            cleanupTasks.push(function () {
+                settled = true;
                 observer.disconnect();
                 window.clearInterval(pollTimer);
                 window.clearTimeout(fallbackTimer);
-                finalizeWithoutContent();
-            }, 1500);
-        }, { once: true });
-    }
+            });
+            observer.observe(document.documentElement, {
+                childList: true,
+                subtree: true
+            });
 
-    function bootstrap() {
+            const pollTimer = enhancementInterval(function () {
+                if (!tryRender()) return;
+                observer.disconnect();
+                window.clearInterval(pollTimer);
+                window.clearTimeout(fallbackTimer);
+            }, THREAD_POLL_INTERVAL);
+
+            fallbackTimer = enhancementTimeout(function () {
+                debugLog('thread content wait timeout', { url: location.href });
+                observer.disconnect();
+                window.clearInterval(pollTimer);
+                finalizeWithoutContent();
+            }, THREAD_WAIT_TIMEOUT);
+
+            enhancementLoad(function () {
+                if (tryRender()) {
+                    observer.disconnect();
+                    window.clearInterval(pollTimer);
+                    window.clearTimeout(fallbackTimer);
+                    return;
+                }
+                enhancementTimeout(function () {
+                    observer.disconnect();
+                    window.clearInterval(pollTimer);
+                    window.clearTimeout(fallbackTimer);
+                    finalizeWithoutContent();
+                }, 1500);
+            }, { once: true });
+        }
+
         debugLog('thread bootstrap', { url: location.href });
         document.documentElement.classList.add('sth-thread-loading');
         ensureStyles();
@@ -1346,293 +1826,9 @@ const APP_ID = 'sth-thread-app';
         waitForThreadContent();
     }
 
-    bootstrap();
-    } else {
-const TABLE_ID = 'threadlisttableid';
-    const APP_ID = 'sth-app';
-    const STYLE_ID = 'sth-app-style';
-    const SCAN_DELAY = 50;
-
-
-    const state = {
-        table: null,
-        pageObserver: null,
-        tableObserver: null,
-        timer: 0,
-        searchTimer: 0,
-        searchComposing: false,
-        activeFilter: 'all',
-        searchText: '',
-        tagFilters: readTagFilters(),
-        tagsExpanded: false,
-        renderedItems: [],
-        lastRenderedUrl: '',
-        lastRenderedSignature: ''
-    };
-
-    const DATE_ACCENTS = ['sth-accent-0', 'sth-accent-1', 'sth-accent-2', 'sth-accent-3', 'sth-accent-4'];
-
-    function ensureStyles() {
-        if (document.getElementById(STYLE_ID)) return;
-
-        const style = document.createElement('style');
-        style.id = STYLE_ID;
-        style.textContent = [
-            ':root { color-scheme: dark; }',
-            'html.sth-loading body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#' + APP_ID + '), html.sth-ready body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#' + APP_ID + ') { display: none !important; }',
-            '#' + APP_ID + ', #' + APP_ID + ' * { visibility: visible !important; }',
-            'html, body { min-height: 100%; margin: 0; background: radial-gradient(circle at top, #1d2942 0%, #0c1018 45%, #06080c 100%) fixed !important; color: #edf3ff !important; }',
-            '#toptb, #hd, #nv, #mu, #scbar, #pt, #ft, #wp > *:not(#ct), .sd, .drag, .bm.lk, .nav, .boardnav, .returnboard, .scrolltopa, #scrolltop, #scrolltopbottom { display: none !important; }',
-            '#wp, #ct, .ct2, .mn { width: auto !important; margin: 0 !important; padding: 0 !important; background: transparent !important; border: 0 !important; }',
-            '#wp { display: block !important; }',
-            '#ct { min-height: 0 !important; }',
-            '#threadlisttableid, .tl, .bm, .bm_c { display: none !important; }',
-            '#' + APP_ID + ' { max-width: 1320px; margin: 0 auto; padding: 28px 20px 44px; }',
-            '.sth-shell { position: relative; }',
-            '.sth-hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border: 1px solid rgba(130, 153, 194, 0.18); border-radius: 28px; background: linear-gradient(145deg, rgba(12, 18, 30, 0.9), rgba(8, 12, 20, 0.72)); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38); backdrop-filter: blur(12px); }',
-            '.sth-brand { margin: 0; font-size: clamp(24px, 3vw, 34px); line-height: 1.08; font-weight: 800; color: #f7fbff; }',
-            '.sth-topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }',
-            '.sth-toolbar { display: flex; flex-wrap: wrap; gap: 10px; }',
-            '.sth-search { flex: 1 1 260px; min-height: 42px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(5, 9, 16, 0.42); color: #edf3ff; font: inherit; outline: none; }',
-            '.sth-search::placeholder { color: #7f90ad; }',
-            '.sth-search:focus { border-color: rgba(124, 199, 255, 0.46); box-shadow: 0 0 0 3px rgba(124, 199, 255, 0.12); }',
-            '.sth-filter { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; font: inherit; cursor: pointer; transition: transform .15s ease, background .15s ease, border-color .15s ease; }',
-            '.sth-filter:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
-            '.sth-filter.is-active { background: linear-gradient(135deg, #7cc7ff 0%, #67e4c0 100%); border-color: transparent; color: #081018; box-shadow: 0 10px 24px rgba(103, 228, 192, 0.18); }',
-            '.sth-pagination { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
-            '.sth-page-btn, .sth-page-current { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 0 14px; border-radius: 999px; font-size: 13px; }',
-            '.sth-page-btn { border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; text-decoration: none; transition: transform .15s ease, background .15s ease; }',
-            '.sth-page-btn:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
-            '.sth-page-current { color: #8ea0bf; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(120, 147, 196, 0.1); }',
-            '.sth-list { display: grid; gap: 18px; margin-top: 18px; }',
-            '.sth-day-group { display: grid; gap: 14px; }',
-            '.sth-day-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 4px 0; }',
-            '.sth-day-label { color: #dce7fb; font-size: 14px; font-weight: 700; letter-spacing: 0.04em; }',
-            '.sth-day-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }',
-            '.sth-day-count { color: #8fa1bf; font-size: 12px; }',
-            '.sth-open-day { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; font: inherit; cursor: pointer; transition: transform .15s ease, background .15s ease; }',
-            '.sth-open-day:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
-            '.sth-footerbar { display: flex; justify-content: flex-end; margin-top: 18px; }',
-            '.sth-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 18px 20px; border-radius: 22px; border: 1px solid rgba(120, 141, 181, 0.16); background: linear-gradient(180deg, rgba(12, 18, 30, 0.92), rgba(9, 13, 22, 0.78)); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24); text-decoration: none; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }',
-            '.sth-card:hover { transform: translateY(-2px); border-color: rgba(137, 170, 232, 0.32); box-shadow: 0 22px 44px rgba(0, 0, 0, 0.34); }',
-            '.sth-card, .sth-card:hover, .sth-card:focus, .sth-card:active { text-decoration: none !important; }',
-            '.sth-card.sth-accent-0 { background: linear-gradient(180deg, rgba(18, 31, 48, 0.95), rgba(11, 20, 32, 0.84)); border-color: rgba(124, 199, 255, 0.26); }',
-            '.sth-card.sth-accent-1 { background: linear-gradient(180deg, rgba(16, 34, 36, 0.95), rgba(9, 21, 24, 0.84)); border-color: rgba(102, 228, 192, 0.24); }',
-            '.sth-card.sth-accent-2 { background: linear-gradient(180deg, rgba(38, 31, 22, 0.95), rgba(22, 18, 13, 0.84)); border-color: rgba(255, 190, 118, 0.24); }',
-            '.sth-card.sth-accent-3 { background: linear-gradient(180deg, rgba(30, 22, 40, 0.95), rgba(18, 13, 24, 0.84)); border-color: rgba(199, 146, 255, 0.24); }',
-            '.sth-card.sth-accent-4 { background: linear-gradient(180deg, rgba(39, 22, 31, 0.95), rgba(22, 13, 18, 0.84)); border-color: rgba(255, 134, 167, 0.22); }',
-            '.sth-card-title { color: #f4f8ff; font-size: 17px; line-height: 1.75; word-break: break-word; }',
-            '.sth-card-title .sth-tag { margin-bottom: 6px; }',
-            '.sth-card-meta { color: #8fa1bf; font-size: 12px; letter-spacing: 0.04em; white-space: nowrap; justify-self: end; align-self: start; padding-top: 4px; }',
-            '.sth-tag { display: inline-block; margin-right: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
-            '.sth-tag-category { background: #e2e8f0; color: #334155; }',
-            '.sth-tag-category-coded { background: #c7f1e2; color: #145540; }',
-            '.sth-tag-category-uncensored { background: #e8d8ff; color: #613599; }',
-            '.sth-tag-hot { background: #ffd9cf; color: #af2f1e; }',
-            '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
-            '.sth-tag-actor { background: #ffe5cb; color: #8f4f12; }',
-            '.sth-title-text { vertical-align: middle; }',
-            '.sth-empty { padding: 42px 18px; border-radius: 20px; border: 1px dashed rgba(125, 145, 186, 0.22); text-align: center; color: #8ea0bf; background: rgba(10, 14, 23, 0.55); }',
-            TAG_BAR_STYLES,
-            '@media (max-width: 720px) { #' + APP_ID + ' { padding: 18px 12px 30px; } .sth-hero { padding: 18px 16px; border-radius: 22px; } .sth-card { grid-template-columns: 1fr; padding: 16px 14px; border-radius: 18px; } .sth-card-title { font-size: 15px; line-height: 1.7; } .sth-card-meta { justify-self: start; padding-top: 0; text-align: left; } .sth-day-header { align-items: start; } }'
-        ].join('');
-        document.head.appendChild(style);
-    }
-
-    function ensureAppRoot() {
-        let root = document.getElementById(APP_ID);
-        if (root) {
-            mountSiteSearch(root);
-            return root;
-        }
-
-        root = document.createElement('div');
-        root.id = APP_ID;
-        root.innerHTML = '<div class="sth-shell"></div>';
-        const mountTarget = getMountTarget();
-        if (!mountTarget) return null;
-        mountTarget.appendChild(root);
-        mountSiteSearch(root);
-        root.addEventListener('click', function (event) {
-            const clearAll = event.target.closest('[data-clear-all-filters]');
-            if (clearAll) {
-                state.searchText = '';
-                state.tagFilters = saveTagFilters({ include: [], exclude: [], mode: 'any' });
-                renderApp();
-                return;
-            }
-            const tagAction = event.target.closest('[data-tag-action]');
-            if (tagAction) {
-                const action = tagAction.getAttribute('data-tag-action');
-                if (action === 'expand') {
-                    state.tagsExpanded = !state.tagsExpanded;
-                    renderApp();
-                    return;
-                }
-                state.tagFilters = saveTagFilters(toggleTagFilterState(state.tagFilters, tagAction.getAttribute('data-tag') || '', action));
-                renderApp();
-                return;
-            }
-            const button = event.target.closest('[data-open-date]');
-            if (!button) return;
-            const date = button.getAttribute('data-open-date') || '';
-            if (!date) return;
-            const items = state.renderedItems.filter(function (item) {
-                return item.date === date;
-            });
-            debugLog('open all posts for date', { date: date, count: items.length, url: location.href });
-            for (let i = 0; i < items.length; i++) {
-                if (typeof GM_openInTab === 'function') {
-                    GM_openInTab(items[i].href, { active: i === 0, insert: true, setParent: true });
-                } else {
-                    window.open(items[i].href, '_blank', 'noopener,noreferrer');
-                }
-            }
-        });
-        root.addEventListener('input', function (event) {
-            const input = event.target.closest('[data-search]');
-            if (!input) return;
-            state.searchText = normalizeText(input.value);
-            if (state.searchComposing || event.isComposing) return;
-            window.clearTimeout(state.searchTimer);
-            state.searchTimer = enhancementTimeout(function () {
-                state.searchTimer = 0;
-                renderApp();
-            }, 100);
-        });
-        root.addEventListener('compositionstart', function (event) {
-            if (!event.target.closest('[data-search]')) return;
-            state.searchComposing = true;
-            window.clearTimeout(state.searchTimer);
-        });
-        root.addEventListener('compositionend', function (event) {
-            const input = event.target.closest('[data-search]');
-            if (!input) return;
-            state.searchComposing = false;
-            state.searchText = normalizeText(input.value);
-            window.clearTimeout(state.searchTimer);
-            state.searchTimer = enhancementTimeout(function () {
-                state.searchTimer = 0;
-                renderApp();
-            }, 100);
-        });
-        root.addEventListener('keydown', function (event) {
-            if (!event.target.closest('[data-search]')) return;
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            event.stopPropagation();
-        });
-
-        return root;
-    }
-
-    function isElement(node) {
-        return !!node && node.nodeType === 1;
-    }
-
-    function isTbody(node) {
-        return isElement(node) && node.tagName === 'TBODY';
-    }
-
-    function getTable() {
-        return document.getElementById(TABLE_ID);
-    }
-
-    function getThreadTitleLink(tbody) {
-        return tbody.querySelector('th a.xst');
-    }
-
-    function getThreadTypeText(tbody) {
-        const typeLink = tbody.querySelector('th em a');
-        return normalizeText(typeLink ? typeLink.textContent : '');
-    }
-
-    function getPaginationInfo() {
-        const current = document.querySelector('.pg strong, .pgb strong');
-        const prev = document.querySelector('.pg a.prev, .pgb a.prev');
-        const next = document.querySelector('.pg a.nxt, .pgb a.nxt');
-        const totalNode = document.querySelector('.pg label span');
-
-        return {
-            current: normalizeText(current ? current.textContent : ''),
-            total: normalizeText(totalNode ? totalNode.textContent.replace(/[^\d]/g, '') : ''),
-            prevHref: prev ? prev.href : '',
-            nextHref: next ? next.href : ''
-        };
-    }
-
-    function getCurrentPageNumber() {
-        const current = getPaginationInfo().current;
-        if (/^\d+$/.test(current)) return Number(current);
-
-        const url = new URL(window.location.href);
-        const pageParam = url.searchParams.get('page');
-        if (pageParam && /^\d+$/.test(pageParam)) return Number(pageParam);
-
-        const match = url.pathname.match(/forum-103-(\d+)\.html$/);
-        if (match) return Number(match[1]);
-
-        return 1;
-    }
-
-    function getExpectedForumPageNumber() {
-        const url = new URL(window.location.href);
-        const pageParam = url.searchParams.get('page');
-        if (pageParam && /^\d+$/.test(pageParam)) return Number(pageParam);
-        const match = url.pathname.match(/forum-103-(\d+)\.html$/);
-        if (match) return Number(match[1]);
-        return 1;
-    }
-
-    function getCurrentSection() {
-        const url = new URL(window.location.href);
-        const typeId = url.searchParams.get('typeid');
-        if (typeId === '480') return 'coded';
-        if (typeId === '481') return 'uncensored';
-        return 'all';
-    }
-
-    function buildSectionHref(section) {
-        const page = getCurrentPageNumber();
-        if (section === 'all') {
-            return page > 1
-                ? ('https://sehuatang.org/forum-103-' + page + '.html')
-                : 'https://sehuatang.org/forum-103-1.html';
-        }
-
-        const typeId = section === 'coded' ? '480' : '481';
-        if (page > 1) {
-            return 'https://sehuatang.org/forum.php?mod=forumdisplay&fid=103&typeid=' + typeId + '&filter=typeid&typeid=' + typeId + '&page=' + page;
-        }
-
-        return 'https://sehuatang.org/forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=' + typeId;
-    }
-
-    function getThreadTitleText(tbody) {
-        const titleLink = getThreadTitleLink(tbody);
-        return normalizeText(titleLink ? titleLink.textContent : '');
-    }
-
-    function getThreadDateText(tbody) {
-        const byCells = tbody.querySelectorAll('td.by');
-        const authorCell = byCells.length ? byCells[0] : null;
-        const titledDate = getDateText(authorCell ? authorCell.querySelector('em span[title], em span span[title], span[title]') : null);
-        if (titledDate) return titledDate;
-        const authorText = normalizeText(authorCell ? authorCell.textContent : '');
-        const matched = authorText.match(/\b\d{4}-\d{2}-\d{2}\b(?:\s+\d{2}:\d{2})?/);
-        return matched ? matched[0] : '';
-    }
-
-    function getThreadViewCount(tbody) {
-        const viewsNode = tbody.querySelector('td.num em');
-        const text = normalizeText(viewsNode ? viewsNode.textContent : '');
-        const value = Number(text.replace(/[^\d]/g, ''));
-        return Number.isFinite(value) ? value : 0;
-    }
-
-    function isHotThread(tbody) {
-        return !!tbody.querySelector('img[alt="heatlevel"], img[title^="热度:"]');
-    }
+    // -------------------------------------------------------------------------
+    // Forum List Page Helpers & App
+    // -------------------------------------------------------------------------
 
     function shouldHideSourceRow(tbody) {
         const id = tbody.id || '';
@@ -1650,56 +1846,18 @@ const TABLE_ID = 'threadlisttableid';
         return 'all';
     }
 
-    function formatThreadItem(tbody) {
-        const titleLink = getThreadTitleLink(tbody);
-        if (!titleLink) return null;
-
-        const originalTitle = normalizeText(titleLink.textContent);
-        const typeText = getThreadTypeText(tbody);
-        const hot = isHotThread(tbody);
-        const formatted = formatThreadTitle(originalTitle);
-
-        return {
-            href: titleLink.href,
-            originalTitle: originalTitle,
-            filter: inferFilter(typeText),
-            category: typeText,
-            hot: hot,
-            date: getThreadDateText(tbody),
-            views: getThreadViewCount(tbody),
-            code: formatted.code || '',
-            tags: formatted.tags,
-            actors: Array.isArray(formatted.actors) ? formatted.actors : [],
-            title: formatted.title || ''
-        };
-    }
-
-    function renderTitle(item) {
-        const pieces = [];
-        if (item.category) pieces.push('<span class="sth-tag sth-tag-category sth-tag-category-' + escapeHtml(item.filter) + '">' + escapeHtml(item.category) + '</span>');
-        if (item.hot) pieces.push('<span class="sth-tag sth-tag-hot">HOT</span>');
-        if (item.code) pieces.push('<span class="sth-tag sth-tag-code">' + escapeHtml(item.code) + '</span>');
-        pieces.push(renderMetadataTags(item.tags, 'sth-tag sth-tag-code'));
-        for (let i = 0; i < item.actors.length; i++) {
-            pieces.push('<span class="sth-tag sth-tag-actor">' + escapeHtml(item.actors[i]) + '</span>');
-        }
-        pieces.push('<span class="sth-title-text">' + escapeHtml(item.title) + '</span>');
-        return pieces.join('');
-    }
-
     function getSearchHaystack(item) {
         return normalizeText([
             item.category,
             (item.tags || []).join(' '),
             item.code,
-            item.actors.join(' '),
             item.title,
             item.date
         ].join(' ')).toLowerCase();
     }
 
-    function filterItemsBySearch(items) {
-        const query = normalizeText(state.searchText).toLowerCase();
+    function filterItemsBySearchText(items, searchText) {
+        const query = normalizeText(searchText).toLowerCase();
         if (!query) return items;
         const tokens = query.split(/\s+/).filter(Boolean);
         if (!tokens.length) return items;
@@ -1717,257 +1875,720 @@ const TABLE_ID = 'threadlisttableid';
         });
     }
 
-    function collectItems() {
-        if (!state.table) return [];
-        const items = [];
-        const tbodies = state.table.tBodies;
-        for (let i = 0; i < tbodies.length; i++) {
-            const tbody = tbodies[i];
-            if (!isTbody(tbody)) continue;
-            if (tbody.id.indexOf('normalthread_') !== 0) continue;
-            if (shouldHideSourceRow(tbody)) continue;
-            const item = formatThreadItem(tbody);
-            if (item) items.push(item);
+    function buildForumSectionHref(section, page, origin) {
+        const baseOrigin = origin || getSiteOrigin();
+        const pageNum = Number(page) > 1 ? Number(page) : 1;
+        if (section === 'all') {
+            return baseOrigin + '/forum-103-' + pageNum + '.html';
         }
-        return items;
+        const typeId = section === 'coded' ? '480' : '481';
+        if (pageNum > 1) {
+            return baseOrigin + '/forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=' + typeId + '&page=' + pageNum;
+        }
+        return baseOrigin + '/forum.php?mod=forumdisplay&fid=103&filter=typeid&typeid=' + typeId;
     }
 
-    function getItemsSignature(items) {
-        return items.map(function (item) {
-            return [item.href, item.filter, item.category, item.date].join('|');
-        }).join('||');
-    }
+    function initForumPage() {
+        const TABLE_ID = 'threadlisttableid';
+        const APP_ID = 'sth-app';
+        const STYLE_ID = 'sth-app-style';
+        const SCAN_DELAY = 50;
+        const DATE_ACCENTS = ['sth-accent-0', 'sth-accent-1', 'sth-accent-2', 'sth-accent-3', 'sth-accent-4'];
 
-    function doesItemsMatchExpectedSection(items, expectedSection) {
-        if (!items.length || expectedSection === 'all') return true;
-        for (let i = 0; i < items.length; i++) {
-            if (items[i].filter !== expectedSection) return false;
-        }
-        return true;
-    }
+        const state = {
+            table: null,
+            pageObserver: null,
+            tableObserver: null,
+            timer: 0,
+            searchTimer: 0,
+            searchComposing: false,
+            activeFilter: 'all',
+            searchText: '',
+            tagFilters: readTagFilters(),
+            listPrefs: readListPrefs(),
+            visitedSet: readVisitedThreads(),
+            tagsExpanded: false,
+            renderedItems: [],
+            lastRenderedUrl: '',
+            lastRenderedSignature: '',
+            lastRenderKey: ''
+        };
 
-    function isForumContentReady() {
-        if (document.readyState !== 'complete') {
-            debugLog('forum document not complete yet', { readyState: document.readyState, url: location.href });
-            return false;
-        }
-        if (!state.table) return false;
-        const expectedPage = getExpectedForumPageNumber();
-        const expectedSection = getCurrentSection();
-        const domPage = getCurrentPageNumber();
-        const items = collectItems();
-        if (!items.length) return false;
-        if (expectedPage !== domPage) {
-            debugLog('forum content not ready yet', { expectedPage: expectedPage, domPage: domPage, url: location.href });
-            return false;
-        }
-        if (!doesItemsMatchExpectedSection(items, expectedSection)) {
-            debugLog('forum section content not ready yet', { expectedSection: expectedSection, url: location.href });
-            return false;
-        }
-        const signature = getItemsSignature(items);
-        if (state.lastRenderedUrl && state.lastRenderedUrl !== location.href && signature === state.lastRenderedSignature) {
-            debugLog('forum content signature still old', { url: location.href, previousUrl: state.lastRenderedUrl });
-            return false;
-        }
-        return true;
-    }
-
-    function applyDateAccents(items) {
-        const accentMap = new Map();
-        let accentIndex = 0;
-
-        for (let i = 0; i < items.length; i++) {
-            const key = items[i].date || '__no_date__';
-            if (!accentMap.has(key)) {
-                accentMap.set(key, DATE_ACCENTS[accentIndex % DATE_ACCENTS.length]);
-                accentIndex += 1;
-            }
-            items[i].accentClass = accentMap.get(key);
-        }
-
-        return items;
-    }
-
-    function renderFilterButton(key, label) {
-        const activeClass = state.activeFilter === key ? ' is-active' : '';
-        return '<a class="sth-filter' + activeClass + '" href="' + escapeHtml(buildSectionHref(key)) + '"><span>' + label + '</span></a>';
-    }
-
-    function renderPagination() {
-        const page = getPaginationInfo();
-        if (!page.prevHref && !page.nextHref && !page.current) return '';
-
-        const currentLabel = page.current
-            ? ('第 ' + page.current + (page.total ? (' / ' + page.total) : '') + ' 页')
-            : '';
-
-        return '<div class="sth-pagination">' +
-            (page.prevHref ? '<a class="sth-page-btn" href="' + escapeHtml(page.prevHref) + '">上一页</a>' : '') +
-            (currentLabel ? '<span class="sth-page-current">' + escapeHtml(currentLabel) + '</span>' : '') +
-            (page.nextHref ? '<a class="sth-page-btn" href="' + escapeHtml(page.nextHref) + '">下一页</a>' : '') +
-            '</div>';
-    }
-
-    function groupItemsByDate(items) {
-        const groups = [];
-        const map = new Map();
-        for (let i = 0; i < items.length; i++) {
-            const item = items[i];
-            const key = item.date || '未标注日期';
-            if (!map.has(key)) {
-                const group = { date: key, items: [] };
-                map.set(key, group);
-                groups.push(group);
-            }
-            map.get(key).items.push(item);
-        }
-        for (let i = 0; i < groups.length; i++) {
-            groups[i].items.sort(function (a, b) {
-                return (b.views || 0) - (a.views || 0);
-            });
-        }
-        return groups;
-    }
-
-    function renderDayGroup(group) {
-        return '<section class="sth-day-group">' +
-            '<div class="sth-day-header">' +
-            '<div class="sth-day-label">' + escapeHtml(group.date) + '</div>' +
-            '<div class="sth-day-actions"><span class="sth-day-count">' + escapeHtml(String(group.items.length)) + ' 帖</span><button class="sth-open-day" data-open-date="' + escapeHtml(group.date) + '">打开当天全部</button></div>' +
-            '</div>' +
-            group.items.map(function (item) {
-                return '<a class="sth-card ' + escapeHtml(item.accentClass || '') + '" title="' + escapeHtml(item.originalTitle) + '" href="' + escapeHtml(item.href) + '" target="_blank" rel="noreferrer"><div class="sth-card-title">' + renderTitle(item) + '</div>' +
-                    '<div class="sth-card-meta">' + escapeHtml(item.date || '') + '</div></a>';
-            }).join('') +
-            '</section>';
-    }
-
-    function renderApp() {
-        if (appStopped) return;
-        try {
-            const root = ensureAppRoot();
-            if (!root) return;
-            const shell = root.querySelector('.sth-shell');
-            if (!shell) return;
-            state.activeFilter = getCurrentSection();
-
-            if (!isForumContentReady()) {
-                scheduleRender();
-                return;
-            }
-
-            const items = applyDateAccents(collectItems());
-            const tagFilteredItems = items.filter(function (item) {
-                return matchesTagFilters(item.tags, state.tagFilters);
-            });
-            const visibleItems = filterItemsBySearch(tagFilteredItems);
-            const groups = groupItemsByDate(visibleItems);
-            const tagBarHtml = renderTagFilterBar(items.map(function (item) { return item.tags; }), state.tagFilters, {
-                expanded: state.tagsExpanded,
-                visibleCount: visibleItems.length,
-                totalCount: items.length
-            });
-            const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters);
-            const emptyHtml = '<div class="sth-empty">当前筛选下没有匹配的帖子' +
-                (hasLocalFilter ? '<div class="sth-empty-actions"><button type="button" class="sth-tag-action sth-tag-clear" data-clear-all-filters="1">清空本页与标签筛选</button></div>' : '') +
-                '</div>';
-            state.renderedItems = visibleItems.slice();
-            state.lastRenderedUrl = location.href;
-            state.lastRenderedSignature = getItemsSignature(items);
-            debugLog('forum render start', { itemCount: visibleItems.length, totalCount: items.length, filter: state.activeFilter, url: location.href });
-            const shouldRestoreSearchFocus = document.activeElement && document.activeElement.matches('#' + APP_ID + ' [data-search]');
-
-            shell.innerHTML = [
-                '<section class="sth-hero">',
-                '<div class="sth-topbar">',
-                '<h1 class="sth-brand">色花堂</h1>',
-                renderPagination(),
-                '</div>',
-                '<div class="sth-toolbar">',
-                renderFilterButton('all', '全部'),
-                renderFilterButton('coded', '有码'),
-                renderFilterButton('uncensored', '无码'),
-                '<input class="sth-search" data-search="1" type="search" autocomplete="off" value="' + escapeHtml(state.searchText) + '" aria-label="本页筛选" placeholder="本页筛选：番号、标题、标签（-词排除）">',
-                '</div>',
-                tagBarHtml,
-                '</section>',
-                '<section class="sth-list">',
-                visibleItems.length ? groups.map(renderDayGroup).join('') : emptyHtml,
-                '</section>',
-                '<div class="sth-footerbar">',
-                renderPagination(),
-                '</div>'
+        function ensureStyles() {
+            if (document.getElementById(STYLE_ID)) return;
+            const style = document.createElement('style');
+            style.id = STYLE_ID;
+            style.textContent = [
+                ':root { color-scheme: dark; }',
+                'html.sth-loading body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#' + APP_ID + '), html.sth-ready body > *:not(#sth-ui-toggle):not(#scbar_type_menu):not(#' + APP_ID + ') { display: none !important; }',
+                '#' + APP_ID + ', #' + APP_ID + ' * { visibility: visible !important; }',
+                'html, body { min-height: 100%; margin: 0; background: radial-gradient(circle at top, #1d2942 0%, #0c1018 45%, #06080c 100%) fixed !important; color: #edf3ff !important; }',
+                '#toptb, #hd, #nv, #mu, #scbar, #pt, #ft, #wp > *:not(#ct), .sd, .drag, .bm.lk, .nav, .boardnav, .returnboard, .scrolltopa, #scrolltop, #scrolltopbottom { display: none !important; }',
+                '#wp, #ct, .ct2, .mn { width: auto !important; margin: 0 !important; padding: 0 !important; background: transparent !important; border: 0 !important; }',
+                '#wp { display: block !important; }',
+                '#ct { min-height: 0 !important; }',
+                '#threadlisttableid, .tl, .bm, .bm_c { display: none !important; }',
+                '#' + APP_ID + ' { max-width: 1320px; margin: 0 auto; padding: 28px 20px 44px; }',
+                '.sth-shell { position: relative; }',
+                '.sth-hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border: 1px solid rgba(130, 153, 194, 0.18); border-radius: 28px; background: linear-gradient(145deg, rgba(12, 18, 30, 0.9), rgba(8, 12, 20, 0.72)); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38); backdrop-filter: blur(12px); }',
+                '.sth-brand { margin: 0; font-size: clamp(24px, 3vw, 34px); line-height: 1.08; font-weight: 800; color: #f7fbff; }',
+                '.sth-topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; flex: 1 0 100%; }',
+                '.sth-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; flex: 1 0 100%; }',
+                '.sth-search { flex: 1 1 240px; min-height: 42px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(5, 9, 16, 0.42); color: #edf3ff; font: inherit; outline: none; }',
+                '.sth-search::placeholder { color: #7f90ad; }',
+                '.sth-search:focus { border-color: rgba(124, 199, 255, 0.46); box-shadow: 0 0 0 3px rgba(124, 199, 255, 0.12); }',
+                '.sth-filter { display: inline-flex; align-items: center; gap: 8px; padding: 9px 15px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; transition: transform .15s ease, background .15s ease, border-color .15s ease; }',
+                '.sth-filter:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
+                '.sth-filter.is-active { background: linear-gradient(135deg, #7cc7ff 0%, #67e4c0 100%); border-color: transparent; color: #081018; font-weight: 700; box-shadow: 0 10px 24px rgba(103, 228, 192, 0.18); }',
+                '.sth-filter.is-subtle-active { border-color: rgba(124, 199, 255, 0.56); background: rgba(124, 199, 255, 0.2); color: #e6f4ff; font-weight: 700; }',
+                '.sth-pagination { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+                '.sth-page-btn, .sth-page-current { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 0 14px; border-radius: 999px; font-size: 13px; }',
+                '.sth-page-btn { border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; text-decoration: none; transition: transform .15s ease, background .15s ease; }',
+                '.sth-page-btn:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
+                '.sth-page-current { color: #8ea0bf; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(120, 147, 196, 0.1); }',
+                '.sth-list { display: grid; gap: 18px; margin-top: 18px; }',
+                '.sth-day-group { display: grid; gap: 14px; }',
+                '.sth-day-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 4px 0; }',
+                '.sth-day-label { color: #dce7fb; font-size: 14px; font-weight: 700; letter-spacing: 0.04em; }',
+                '.sth-day-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+                '.sth-day-count { color: #8fa1bf; font-size: 12px; }',
+                '.sth-open-day { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(120, 147, 196, 0.18); background: rgba(87, 112, 157, 0.14); color: #e3ecff; font: inherit; font-size: 13px; cursor: pointer; transition: transform .15s ease, background .15s ease; }',
+                '.sth-open-day:hover { transform: translateY(-1px); background: rgba(101, 129, 181, 0.2); }',
+                '.sth-open-day-muted { color: #a7b8d4; background: rgba(255, 255, 255, 0.04); }',
+                '.sth-footerbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; }',
+                '.sth-shortcut-hint { color: #7f90ad; font-size: 12px; }',
+                '.sth-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 18px 20px; border-radius: 22px; border: 1px solid rgba(120, 141, 181, 0.16); background: linear-gradient(180deg, rgba(12, 18, 30, 0.92), rgba(9, 13, 22, 0.78)); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24); text-decoration: none; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease, opacity .16s ease; }',
+                '.sth-card:hover { transform: translateY(-2px); border-color: rgba(137, 170, 232, 0.32); box-shadow: 0 22px 44px rgba(0, 0, 0, 0.34); }',
+                '.sth-card, .sth-card:hover, .sth-card:focus, .sth-card:active { text-decoration: none !important; }',
+                '.sth-card.sth-accent-0 { background: linear-gradient(180deg, rgba(18, 31, 48, 0.95), rgba(11, 20, 32, 0.84)); border-color: rgba(124, 199, 255, 0.26); }',
+                '.sth-card.sth-accent-1 { background: linear-gradient(180deg, rgba(16, 34, 36, 0.95), rgba(9, 21, 24, 0.84)); border-color: rgba(102, 228, 192, 0.24); }',
+                '.sth-card.sth-accent-2 { background: linear-gradient(180deg, rgba(38, 31, 22, 0.95), rgba(22, 18, 13, 0.84)); border-color: rgba(255, 190, 118, 0.24); }',
+                '.sth-card.sth-accent-3 { background: linear-gradient(180deg, rgba(30, 22, 40, 0.95), rgba(18, 13, 24, 0.84)); border-color: rgba(199, 146, 255, 0.24); }',
+                '.sth-card.sth-accent-4 { background: linear-gradient(180deg, rgba(39, 22, 31, 0.95), rgba(22, 13, 18, 0.84)); border-color: rgba(255, 134, 167, 0.22); }',
+                '.sth-card.is-visited { opacity: 0.62; }',
+                '.sth-card.is-visited:hover { opacity: 0.92; }',
+                '.sth-card-title { color: #f4f8ff; font-size: 17px; line-height: 1.75; word-break: break-word; }',
+                '.sth-card:visited .sth-title-text { color: #a8b7ce; }',
+                '.sth-card-title .sth-tag { margin-bottom: 6px; }',
+                '.sth-card-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; color: #8fa1bf; font-size: 12px; letter-spacing: 0.04em; white-space: nowrap; justify-self: end; align-self: start; padding-top: 4px; }',
+                '.sth-card-views { color: #7e96b8; font-size: 11px; }',
+                '.sth-tag { display: inline-block; margin-right: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
+                '.sth-tag-category { background: #e2e8f0; color: #334155; }',
+                '.sth-tag-category-coded { background: #c7f1e2; color: #145540; }',
+                '.sth-tag-category-uncensored { background: #e8d8ff; color: #613599; }',
+                '.sth-tag-hot { background: #ffd9cf; color: #af2f1e; }',
+                '.sth-tag-code { background: #d5ebff; color: #0d4f8d; }',
+                '.sth-tag-visited { background: rgba(143, 161, 191, 0.22); color: #b7c7df; }',
+                '.sth-title-text { vertical-align: middle; }',
+                '.sth-empty { padding: 42px 18px; border-radius: 20px; border: 1px dashed rgba(125, 145, 186, 0.22); text-align: center; color: #8ea0bf; background: rgba(10, 14, 23, 0.55); }',
+                TAG_BAR_STYLES,
+                '@media (max-width: 720px) { #' + APP_ID + ' { padding: 18px 12px 30px; } .sth-hero { padding: 18px 16px; border-radius: 22px; } .sth-card { grid-template-columns: 1fr; padding: 16px 14px; border-radius: 18px; } .sth-card-title { font-size: 15px; line-height: 1.7; } .sth-card-meta { flex-direction: row; gap: 10px; justify-self: start; padding-top: 0; text-align: left; } .sth-day-header { align-items: start; } .sth-shortcut-hint { display: none; } }'
             ].join('');
+            document.head.appendChild(style);
+        }
 
-            document.documentElement.classList.remove('sth-loading');
-            document.documentElement.classList.add('sth-ready');
-            if (shouldRestoreSearchFocus) {
-                const searchInput = shell.querySelector('[data-search]');
-                if (searchInput) {
-                    searchInput.focus();
-                    searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
+        function addBlockedKeywordFromRoot(root) {
+            const kwInput = root.querySelector('[data-block-kw-input]');
+            const value = normalizeText(kwInput ? kwInput.value : '');
+            if (!value) return;
+            state.tagFilters = saveTagFilters(toggleTagFilterState(state.tagFilters, value, 'add-keyword'));
+            renderApp(true);
+        }
+
+        function openBatchItems(items) {
+            const ids = [];
+            for (let i = 0; i < items.length; i++) {
+                if (items[i].threadId) ids.push(items[i].threadId);
+                if (typeof GM_openInTab === 'function') {
+                    GM_openInTab(items[i].href, { active: i === 0, insert: true, setParent: true });
+                } else {
+                    window.open(items[i].href, '_blank', 'noopener,noreferrer');
                 }
             }
-        } catch (error) {
-            debugLog('forum render exception', error);
-            revealOriginalPage('sth-loading', 'sth-ready', APP_ID);
+            if (ids.length) {
+                state.visitedSet = markThreadsVisited(ids);
+                renderApp(true);
+            }
         }
-    }
 
-    function scheduleRender() {
-        if (appStopped || state.timer) return;
-        state.timer = enhancementTimeout(function () {
-            state.timer = 0;
-            renderApp();
-        }, SCAN_DELAY);
-    }
+        function onForumKeydown(event) {
+            if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+            if (isEditableTarget(event.target)) return;
+            if (event.key === '/') {
+                const searchInput = document.querySelector('#' + APP_ID + ' [data-search]');
+                if (searchInput) {
+                    event.preventDefault();
+                    searchInput.focus();
+                    searchInput.select();
+                }
+                return;
+            }
+            if (event.key === 'ArrowLeft') {
+                const prevHref = getPaginationInfo().prevHref;
+                if (prevHref) {
+                    event.preventDefault();
+                    location.href = prevHref;
+                }
+            } else if (event.key === 'ArrowRight') {
+                const nextHref = getPaginationInfo().nextHref;
+                if (nextHref) {
+                    event.preventDefault();
+                    location.href = nextHref;
+                }
+            }
+        }
 
-    function observeTable(table) {
-        if (state.tableObserver) state.tableObserver.disconnect();
-        state.table = table;
-        state.tableObserver = new MutationObserver(function () {
+        function ensureAppRoot() {
+            let root = document.getElementById(APP_ID);
+            if (root) {
+                mountSiteSearch(root);
+                return root;
+            }
+            root = document.createElement('div');
+            root.id = APP_ID;
+            root.innerHTML = '<div class="sth-shell"></div>';
+            const mountTarget = getMountTarget();
+            if (!mountTarget) return null;
+            mountTarget.appendChild(root);
+            mountSiteSearch(root);
+            root.addEventListener('click', function (event) {
+                const card = event.target.closest('a.sth-card[data-thread-id]');
+                if (card) {
+                    const tid = card.getAttribute('data-thread-id');
+                    if (tid) {
+                        state.visitedSet = markThreadsVisited(tid);
+                        card.classList.add('is-visited');
+                        if (state.listPrefs.hideVisited) renderApp(true);
+                    }
+                    return;
+                }
+                const clearAll = event.target.closest('[data-clear-all-filters]');
+                if (clearAll) {
+                    state.searchText = '';
+                    state.tagFilters = saveTagFilters({ include: [], exclude: [], blockedKeywords: [], mode: 'any' });
+                    if (state.listPrefs.hideVisited) {
+                        state.listPrefs = saveListPrefs({ sortMode: state.listPrefs.sortMode, hideVisited: false });
+                    }
+                    renderApp(true);
+                    return;
+                }
+                const prefAction = event.target.closest('[data-list-pref]');
+                if (prefAction) {
+                    const pref = prefAction.getAttribute('data-list-pref');
+                    if (pref === 'sort') {
+                        state.listPrefs = saveListPrefs({
+                            sortMode: state.listPrefs.sortMode === 'views' ? 'default' : 'views',
+                            hideVisited: state.listPrefs.hideVisited
+                        });
+                        renderApp(true);
+                    } else if (pref === 'hide-visited') {
+                        state.listPrefs = saveListPrefs({
+                            sortMode: state.listPrefs.sortMode,
+                            hideVisited: !state.listPrefs.hideVisited
+                        });
+                        renderApp(true);
+                    }
+                    return;
+                }
+                const tagAction = event.target.closest('[data-tag-action]');
+                if (tagAction) {
+                    const action = tagAction.getAttribute('data-tag-action');
+                    if (action === 'expand') {
+                        state.tagsExpanded = !state.tagsExpanded;
+                        renderApp(true);
+                        return;
+                    }
+                    if (action === 'add-keyword') {
+                        addBlockedKeywordFromRoot(root);
+                        return;
+                    }
+                    state.tagFilters = saveTagFilters(toggleTagFilterState(state.tagFilters, tagAction.getAttribute('data-tag') || '', action));
+                    renderApp(true);
+                    return;
+                }
+                const openButton = event.target.closest('[data-open-date]');
+                if (!openButton) return;
+                const date = openButton.getAttribute('data-open-date') || '';
+                if (!date) return;
+                const unreadOnly = openButton.getAttribute('data-open-mode') === 'unread';
+                const items = state.renderedItems.filter(function (item) {
+                    if (item.date !== date) return false;
+                    if (unreadOnly && item.threadId && state.visitedSet.has(item.threadId)) return false;
+                    return true;
+                });
+                debugLog('open posts for date', { date: date, unreadOnly: unreadOnly, count: items.length, url: location.href });
+                openBatchItems(items);
+            });
+            root.addEventListener('input', function (event) {
+                const input = event.target.closest('[data-search]');
+                if (!input) return;
+                state.searchText = normalizeText(input.value);
+                if (state.searchComposing || event.isComposing) return;
+                window.clearTimeout(state.searchTimer);
+                state.searchTimer = enhancementTimeout(function () {
+                    state.searchTimer = 0;
+                    renderApp(true);
+                }, 100);
+            });
+            root.addEventListener('compositionstart', function (event) {
+                if (!event.target.closest('[data-search]')) return;
+                state.searchComposing = true;
+                window.clearTimeout(state.searchTimer);
+            });
+            root.addEventListener('compositionend', function (event) {
+                const input = event.target.closest('[data-search]');
+                if (!input) return;
+                state.searchComposing = false;
+                state.searchText = normalizeText(input.value);
+                window.clearTimeout(state.searchTimer);
+                state.searchTimer = enhancementTimeout(function () {
+                    state.searchTimer = 0;
+                    renderApp(true);
+                }, 100);
+            });
+            root.addEventListener('keydown', function (event) {
+                if (event.key === 'Enter' && event.target.closest('[data-block-kw-input]')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    addBlockedKeywordFromRoot(root);
+                    return;
+                }
+                if (!event.target.closest('[data-search]')) return;
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                event.stopPropagation();
+            });
+            document.addEventListener('keydown', onForumKeydown);
+            cleanupTasks.push(function () {
+                document.removeEventListener('keydown', onForumKeydown);
+            });
+            return root;
+        }
+
+        function isElement(node) {
+            return !!node && node.nodeType === 1;
+        }
+
+        function isTbody(node) {
+            return isElement(node) && node.tagName === 'TBODY';
+        }
+
+        function getTable() {
+            return document.getElementById(TABLE_ID);
+        }
+
+        function getThreadTitleLink(tbody) {
+            return tbody.querySelector('th a.xst');
+        }
+
+        function getThreadTypeText(tbody) {
+            const typeLink = tbody.querySelector('th em a');
+            return normalizeText(typeLink ? typeLink.textContent : '');
+        }
+
+        function getPaginationInfo() {
+            const current = document.querySelector('.pg strong, .pgb strong');
+            const prev = document.querySelector('.pg a.prev, .pgb a.prev');
+            const next = document.querySelector('.pg a.nxt, .pgb a.nxt');
+            const totalNode = document.querySelector('.pg label span');
+            return {
+                current: normalizeText(current ? current.textContent : ''),
+                total: normalizeText(totalNode ? totalNode.textContent.replace(/[^\d]/g, '') : ''),
+                prevHref: prev ? prev.href : '',
+                nextHref: next ? next.href : ''
+            };
+        }
+
+        function getCurrentPageNumber() {
+            const current = getPaginationInfo().current;
+            if (/^\d+$/.test(current)) return Number(current);
+            const url = new URL(window.location.href);
+            const pageParam = url.searchParams.get('page');
+            if (pageParam && /^\d+$/.test(pageParam)) return Number(pageParam);
+            const match = url.pathname.match(/forum-103-(\d+)\.html$/);
+            if (match) return Number(match[1]);
+            return 1;
+        }
+
+        function getExpectedForumPageNumber() {
+            const url = new URL(window.location.href);
+            const pageParam = url.searchParams.get('page');
+            if (pageParam && /^\d+$/.test(pageParam)) return Number(pageParam);
+            const match = url.pathname.match(/forum-103-(\d+)\.html$/);
+            if (match) return Number(match[1]);
+            return 1;
+        }
+
+        function getCurrentSection() {
+            const url = new URL(window.location.href);
+            const typeId = url.searchParams.get('typeid');
+            if (typeId === '480') return 'coded';
+            if (typeId === '481') return 'uncensored';
+            return 'all';
+        }
+
+        function getThreadDateText(tbody) {
+            const byCells = tbody.querySelectorAll('td.by');
+            const authorCell = byCells.length ? byCells[0] : null;
+            const titledDate = getDateText(authorCell ? authorCell.querySelector('em span[title], em span span[title], span[title]') : null);
+            if (titledDate) return titledDate;
+            const authorText = normalizeText(authorCell ? authorCell.textContent : '');
+            const matched = authorText.match(/\b\d{4}-\d{2}-\d{2}\b(?:\s+\d{2}:\d{2})?/);
+            return matched ? matched[0] : '';
+        }
+
+        function getThreadViewCount(tbody) {
+            const viewsNode = tbody.querySelector('td.num em');
+            const text = normalizeText(viewsNode ? viewsNode.textContent : '');
+            const value = Number(text.replace(/[^\d]/g, ''));
+            return Number.isFinite(value) ? value : 0;
+        }
+
+        function isHotThread(tbody) {
+            return !!tbody.querySelector('img[alt="heatlevel"], img[title^="热度:"]');
+        }
+
+        function formatThreadItem(tbody) {
+            const titleLink = getThreadTitleLink(tbody);
+            if (!titleLink) return null;
+            const originalTitle = normalizeText(titleLink.textContent);
+            const typeText = getThreadTypeText(tbody);
+            const hot = isHotThread(tbody);
+            const formatted = formatThreadTitle(originalTitle);
+            return {
+                href: titleLink.href,
+                threadId: extractThreadId(titleLink.href),
+                originalTitle: originalTitle,
+                filter: inferFilter(typeText),
+                category: typeText,
+                hot: hot,
+                date: getThreadDateText(tbody),
+                views: getThreadViewCount(tbody),
+                code: formatted.code || '',
+                tags: formatted.tags,
+                title: formatted.title || ''
+            };
+        }
+
+        function renderTitle(item, isVisited) {
+            const pieces = [];
+            if (item.category) pieces.push('<span class="sth-tag sth-tag-category sth-tag-category-' + escapeHtml(item.filter) + '">' + escapeHtml(item.category) + '</span>');
+            if (item.hot) pieces.push('<span class="sth-tag sth-tag-hot">HOT</span>');
+            if (item.code) pieces.push('<span class="sth-tag sth-tag-code">' + escapeHtml(item.code) + '</span>');
+            pieces.push(renderMetadataTags(item.tags, 'sth-tag sth-tag-code'));
+            if (isVisited) pieces.push('<span class="sth-tag sth-tag-visited">已读</span>');
+            pieces.push('<span class="sth-title-text">' + escapeHtml(item.title) + '</span>');
+            return pieces.join('');
+        }
+
+        function collectItems() {
+            if (!state.table) return [];
+            const items = [];
+            const tbodies = state.table.tBodies;
+            for (let i = 0; i < tbodies.length; i++) {
+                const tbody = tbodies[i];
+                if (!isTbody(tbody)) continue;
+                if (tbody.id.indexOf('normalthread_') !== 0) continue;
+                if (shouldHideSourceRow(tbody)) continue;
+                const item = formatThreadItem(tbody);
+                if (item) items.push(item);
+            }
+            return items;
+        }
+
+        function getItemsSignature(items) {
+            return items.map(function (item) {
+                return [item.href, item.filter, item.category, item.date, item.views].join('|');
+            }).join('||');
+        }
+
+        function doesItemsMatchExpectedSection(items, expectedSection) {
+            if (!items.length || expectedSection === 'all') return true;
+            for (let i = 0; i < items.length; i++) {
+                if (items[i].filter !== expectedSection) return false;
+            }
+            return true;
+        }
+
+        function isForumContentReady(items) {
+            if (document.readyState !== 'complete') {
+                debugLog('forum document not complete yet', { readyState: document.readyState, url: location.href });
+                return false;
+            }
+            if (!state.table || !items.length) return false;
+            const expectedPage = getExpectedForumPageNumber();
+            const expectedSection = getCurrentSection();
+            const domPage = getCurrentPageNumber();
+            if (expectedPage !== domPage) {
+                debugLog('forum content not ready yet', { expectedPage: expectedPage, domPage: domPage, url: location.href });
+                return false;
+            }
+            if (!doesItemsMatchExpectedSection(items, expectedSection)) {
+                debugLog('forum section content not ready yet', { expectedSection: expectedSection, url: location.href });
+                return false;
+            }
+            const signature = getItemsSignature(items);
+            if (state.lastRenderedUrl && state.lastRenderedUrl !== location.href && signature === state.lastRenderedSignature) {
+                debugLog('forum content signature still old', { url: location.href, previousUrl: state.lastRenderedUrl });
+                return false;
+            }
+            return true;
+        }
+
+        function applyDateAccents(items) {
+            const accentMap = new Map();
+            let accentIndex = 0;
+            for (let i = 0; i < items.length; i++) {
+                const key = items[i].date || '__no_date__';
+                if (!accentMap.has(key)) {
+                    accentMap.set(key, DATE_ACCENTS[accentIndex % DATE_ACCENTS.length]);
+                    accentIndex += 1;
+                }
+                items[i].accentClass = accentMap.get(key);
+            }
+            return items;
+        }
+
+        function renderFilterButton(key, label) {
+            const activeClass = state.activeFilter === key ? ' is-active' : '';
+            const href = buildForumSectionHref(key, getCurrentPageNumber());
+            return '<a class="sth-filter' + activeClass + '" href="' + escapeHtml(href) + '"><span>' + label + '</span></a>';
+        }
+
+        function renderPagination() {
+            const page = getPaginationInfo();
+            if (!page.prevHref && !page.nextHref && !page.current) return '';
+            const currentLabel = page.current
+                ? ('第 ' + page.current + (page.total ? (' / ' + page.total) : '') + ' 页')
+                : '';
+            return '<div class="sth-pagination">' +
+                (page.prevHref ? '<a class="sth-page-btn" href="' + escapeHtml(page.prevHref) + '">上一页</a>' : '') +
+                (currentLabel ? '<span class="sth-page-current">' + escapeHtml(currentLabel) + '</span>' : '') +
+                (page.nextHref ? '<a class="sth-page-btn" href="' + escapeHtml(page.nextHref) + '">下一页</a>' : '') +
+                '</div>';
+        }
+
+        function groupItemsByDate(items) {
+            const groups = [];
+            const map = new Map();
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                const key = item.date || '未标注日期';
+                if (!map.has(key)) {
+                    const group = { date: key, items: [] };
+                    map.set(key, group);
+                    groups.push(group);
+                }
+                map.get(key).items.push(item);
+            }
+            if (state.listPrefs.sortMode === 'views') {
+                for (let i = 0; i < groups.length; i++) {
+                    groups[i].items.sort(function (a, b) {
+                        return (b.views || 0) - (a.views || 0);
+                    });
+                }
+            }
+            return groups;
+        }
+
+        function renderDayGroup(group) {
+            let unreadCount = 0;
+            for (let i = 0; i < group.items.length; i++) {
+                const tid = group.items[i].threadId;
+                if (!tid || !state.visitedSet.has(tid)) unreadCount += 1;
+            }
+            const openButtons = unreadCount > 0 && unreadCount < group.items.length
+                ? '<button type="button" class="sth-open-day" data-open-date="' + escapeHtml(group.date) + '" data-open-mode="unread">打开未读 (' + unreadCount + ')</button>' +
+                  '<button type="button" class="sth-open-day sth-open-day-muted" data-open-date="' + escapeHtml(group.date) + '" data-open-mode="all">全部</button>'
+                : '<button type="button" class="sth-open-day" data-open-date="' + escapeHtml(group.date) + '" data-open-mode="all">' +
+                  (unreadCount === 0 ? '重开当天全部' : '打开当天全部') + '</button>';
+            return '<section class="sth-day-group">' +
+                '<div class="sth-day-header">' +
+                '<div class="sth-day-label">' + escapeHtml(group.date) + '</div>' +
+                '<div class="sth-day-actions"><span class="sth-day-count">' + escapeHtml(String(group.items.length)) + ' 帖' +
+                (unreadCount < group.items.length ? (' · 未读 ' + unreadCount) : '') +
+                '</span>' + openButtons + '</div>' +
+                '</div>' +
+                group.items.map(function (item) {
+                    const isVisited = !!item.threadId && state.visitedSet.has(item.threadId);
+                    const viewsLabel = formatViewCount(item.views);
+                    return '<a class="sth-card ' + escapeHtml(item.accentClass || '') + (isVisited ? ' is-visited' : '') + '"' +
+                        (item.threadId ? ' data-thread-id="' + escapeHtml(item.threadId) + '"' : '') +
+                        ' title="' + escapeHtml(item.originalTitle) + '" href="' + escapeHtml(item.href) + '" target="_blank" rel="noreferrer">' +
+                        '<div class="sth-card-title">' + renderTitle(item, isVisited) + '</div>' +
+                        '<div class="sth-card-meta"><span>' + escapeHtml(item.date || '') + '</span>' +
+                        (viewsLabel ? '<span class="sth-card-views">' + escapeHtml(viewsLabel) + '</span>' : '') +
+                        '</div></a>';
+                }).join('') +
+                '</section>';
+        }
+
+        function buildRenderKey(rawSignature, items) {
+            const visitedFlags = items.map(function (item) {
+                return item.threadId && state.visitedSet.has(item.threadId) ? '1' : '0';
+            }).join('');
+            return JSON.stringify([
+                location.href,
+                state.activeFilter,
+                rawSignature,
+                state.searchText,
+                state.tagFilters,
+                state.listPrefs,
+                state.tagsExpanded,
+                visitedFlags
+            ]);
+        }
+
+        function renderApp(force) {
+            if (appStopped) return;
+            try {
+                const root = ensureAppRoot();
+                if (!root) return;
+                const shell = root.querySelector('.sth-shell');
+                if (!shell) return;
+                state.activeFilter = getCurrentSection();
+
+                const rawItems = collectItems();
+                if (!isForumContentReady(rawItems)) {
+                    scheduleRender();
+                    return;
+                }
+
+                const rawSignature = getItemsSignature(rawItems);
+                const renderKey = buildRenderKey(rawSignature, rawItems);
+                if (!force && renderKey === state.lastRenderKey && document.documentElement.classList.contains('sth-ready')) {
+                    return;
+                }
+
+                const items = applyDateAccents(rawItems);
+                const tagFilteredItems = items.filter(function (item) {
+                    if (state.listPrefs.hideVisited && item.threadId && state.visitedSet.has(item.threadId)) return false;
+                    return matchesTagFilters(item.tags, state.tagFilters, item.originalTitle);
+                });
+                const visibleItems = filterItemsBySearchText(tagFilteredItems, state.searchText);
+                const groups = groupItemsByDate(visibleItems);
+                const tagBarHtml = renderTagFilterBar(items.map(function (item) { return item.tags; }), state.tagFilters, {
+                    expanded: state.tagsExpanded,
+                    visibleCount: visibleItems.length,
+                    totalCount: items.length,
+                    alwaysShowKeywordInput: true
+                });
+                const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited;
+                const emptyHtml = '<div class="sth-empty">当前筛选下没有匹配的帖子' +
+                    (hasLocalFilter ? '<div class="sth-empty-actions"><button type="button" class="sth-tag-action sth-tag-clear" data-clear-all-filters="1">清空全部筛选</button></div>' : '') +
+                    '</div>';
+                state.renderedItems = visibleItems.slice();
+                state.lastRenderedUrl = location.href;
+                state.lastRenderedSignature = rawSignature;
+                state.lastRenderKey = renderKey;
+                debugLog('forum render start', { itemCount: visibleItems.length, totalCount: items.length, filter: state.activeFilter, url: location.href });
+                const shouldRestoreSearchFocus = document.activeElement && document.activeElement.matches('#' + APP_ID + ' [data-search]');
+                const sortLabel = state.listPrefs.sortMode === 'views' ? '排序：按热度' : '排序：按原序';
+
+                shell.innerHTML = [
+                    '<section class="sth-hero">',
+                    '<div class="sth-topbar">',
+                    '<h1 class="sth-brand">色花堂</h1>',
+                    renderPagination(),
+                    '</div>',
+                    '<div class="sth-toolbar">',
+                    renderFilterButton('all', '全部'),
+                    renderFilterButton('coded', '有码'),
+                    renderFilterButton('uncensored', '无码'),
+                    '<button type="button" class="sth-filter" data-list-pref="sort" title="切换同日内排序方式">' + sortLabel + '</button>',
+                    '<button type="button" class="sth-filter' + (state.listPrefs.hideVisited ? ' is-subtle-active' : '') + '" data-list-pref="hide-visited" aria-pressed="' + (state.listPrefs.hideVisited ? 'true' : 'false') + '">隐藏已读</button>',
+                    '<input class="sth-search" data-search="1" type="search" autocomplete="off" value="' + escapeHtml(state.searchText) + '" aria-label="本页筛选" placeholder="本页筛选：番号、标题、标签（-词排除，按 / 聚焦）">',
+                    '</div>',
+                    tagBarHtml,
+                    '</section>',
+                    '<section class="sth-list">',
+                    visibleItems.length ? groups.map(renderDayGroup).join('') : emptyHtml,
+                    '</section>',
+                    '<div class="sth-footerbar">',
+                    '<span class="sth-shortcut-hint">快捷键：← / → 翻页 · / 本页筛选</span>',
+                    renderPagination(),
+                    '</div>'
+                ].join('');
+
+                document.documentElement.classList.remove('sth-loading');
+                document.documentElement.classList.add('sth-ready');
+                if (shouldRestoreSearchFocus) {
+                    const searchInput = shell.querySelector('[data-search]');
+                    if (searchInput) {
+                        searchInput.focus();
+                        searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
+                    }
+                }
+            } catch (error) {
+                debugLog('forum render exception', error);
+                revealOriginalPage('sth-loading', 'sth-ready', APP_ID);
+            }
+        }
+
+        function scheduleRender() {
+            if (appStopped || state.timer) return;
+            state.timer = enhancementTimeout(function () {
+                state.timer = 0;
+                renderApp(false);
+            }, SCAN_DELAY);
+        }
+
+        function observeTable(table) {
+            if (state.tableObserver) state.tableObserver.disconnect();
+            state.table = table;
+            state.tableObserver = new MutationObserver(function () {
+                scheduleRender();
+            });
+            state.tableObserver.observe(table, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['class', 'style', 'id']
+            });
             scheduleRender();
-        });
-        state.tableObserver.observe(table, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['class', 'style', 'id']
-        });
-        scheduleRender();
-    }
-
-    function connectTable() {
-        if (appStopped) return false;
-        const table = getTable();
-        if (!table) {
-            debugLog('forum table not ready', { url: location.href });
-            return false;
         }
-        if (table === state.table) return true;
-        debugLog('forum table connected', { tbodyCount: table.tBodies ? table.tBodies.length : 0, url: location.href });
-        observeTable(table);
-        if (state.pageObserver) {
-            state.pageObserver.disconnect();
-            state.pageObserver = null;
-        }
-        return true;
-    }
 
-    function bootstrap() {
+        function connectTable() {
+            if (appStopped) return false;
+            const table = getTable();
+            if (!table) {
+                debugLog('forum table not ready', { url: location.href });
+                return false;
+            }
+            if (table === state.table) return true;
+            debugLog('forum table connected', { tbodyCount: table.tBodies ? table.tBodies.length : 0, url: location.href });
+            observeTable(table);
+            if (state.pageObserver) {
+                state.pageObserver.disconnect();
+                state.pageObserver = null;
+            }
+            return true;
+        }
+
         cleanupTasks.push(function () {
             window.clearTimeout(state.timer);
             window.clearTimeout(state.searchTimer);
             if (state.tableObserver) state.tableObserver.disconnect();
             if (state.pageObserver) state.pageObserver.disconnect();
         });
+        watchStoredKey(TAG_FILTER_KEY, function () {
+            state.tagFilters = readTagFilters();
+            renderApp(true);
+        });
+        watchStoredKey(LIST_PREFS_KEY, function () {
+            state.listPrefs = readListPrefs();
+            renderApp(true);
+        });
+        watchStoredKey(VISITED_THREADS_KEY, function () {
+            state.visitedSet = readVisitedThreads();
+            renderApp(true);
+        });
         debugLog('forum bootstrap', { url: location.href });
         document.documentElement.classList.add('sth-loading');
         state.activeFilter = getCurrentSection();
         ensureStyles();
         ensureAppRoot();
-        enhancementLoad( scheduleRender, { once: true });
+        enhancementLoad(function () { renderApp(false); }, { once: true });
         enhancementTimeout(function () {
             if (!document.documentElement.classList.contains('sth-ready')) {
                 debugLog('forum final safety timeout', { url: location.href });
@@ -1984,8 +2605,82 @@ const TABLE_ID = 'threadlisttableid';
         });
     }
 
-    bootstrap();
+    // -------------------------------------------------------------------------
+    // Main Entrypoint & Optional Test Hook
+    // -------------------------------------------------------------------------
+
+    function startMainApp(localToggle) {
+        installUiToggle();
+        if (!UI_ENABLED) return;
+        installDebugBadge();
+        watchAgeGate(localToggle === true);
+        if (isAgeGatePage()) return;
+        if (!isHomePage) clearAgeGateTargetIfMatched();
+        installSearchCooldown();
+        if (location.pathname === '/search.php') {
+            const searchUrl = new URL(location.href);
+            if ((searchUrl.searchParams.get('mod') || 'forum') === 'forum' && searchUrl.searchParams.get('adv') !== 'yes') {
+                enhanceSearchResults();
+            }
+            return;
+        }
+        if (isHomePage) {
+            if (localToggle === true) return;
+            const target = consumeAgeGateTarget();
+            if (target && target !== location.href) {
+                debugLog('redirect home page back to age gate target', { target: target });
+                location.replace(target);
+            }
+            return;
+        }
+        if (isThreadPage) {
+            initThreadPage();
+        } else if (isForumPage) {
+            initForumPage();
+        }
     }
+
+    if (typeof __STH_TEST_EXPORTS__ !== 'undefined' && __STH_TEST_EXPORTS__ && typeof __STH_TEST_EXPORTS__ === 'object') {
+        Object.assign(__STH_TEST_EXPORTS__, {
+            normalizeText: normalizeText,
+            escapeHtml: escapeHtml,
+            extractThreadId: extractThreadId,
+            formatViewCount: formatViewCount,
+            formatThreadTitle: formatThreadTitle,
+            renderMetadataTags: renderMetadataTags,
+            isAgeGatePage: isAgeGatePage,
+            saveAgeGateTarget: saveAgeGateTarget,
+            consumeAgeGateTarget: consumeAgeGateTarget,
+            clearAgeGateTargetIfMatched: clearAgeGateTargetIfMatched,
+            clickAgeGateEntry: clickAgeGateEntry,
+            watchAgeGate: watchAgeGate,
+            stopAgeGateWatch: function () { if (stopAgeGateWatch) stopAgeGateWatch(); },
+            normalizeTagFilterState: normalizeTagFilterState,
+            readTagFilters: readTagFilters,
+            saveTagFilters: saveTagFilters,
+            toggleTagFilterState: toggleTagFilterState,
+            hasActiveTagFilters: hasActiveTagFilters,
+            matchesTagFilters: matchesTagFilters,
+            collectTagSummary: collectTagSummary,
+            renderTagFilterBar: renderTagFilterBar,
+            readVisitedThreads: readVisitedThreads,
+            markThreadsVisited: markThreadsVisited,
+            readListPrefs: readListPrefs,
+            saveListPrefs: saveListPrefs,
+            mountSiteSearch: mountSiteSearch,
+            isSearchRestrictedTime: isSearchRestrictedTime,
+            installSearchCooldown: installSearchCooldown,
+            isPreferredSearchForum: isPreferredSearchForum,
+            extractMagnetInfoHash: extractMagnetInfoHash,
+            extractMagnets: extractMagnets,
+            extractDownloadLinks: extractDownloadLinks,
+            extractPostSummaryLines: extractPostSummaryLines,
+            shouldHideSourceRow: shouldHideSourceRow,
+            inferFilter: inferFilter,
+            filterItemsBySearchText: filterItemsBySearchText,
+            buildForumSectionHref: buildForumSectionHref,
+            cleanupTasks: cleanupTasks
+        });
     }
 
     if (document.readyState === 'loading') {
