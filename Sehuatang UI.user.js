@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.8.0
+// @version      2.8.1
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1755,6 +1755,9 @@
             try { window.localStorage.setItem(key, String(value)); } catch (error) {
                 debugLog('search cooldown save failed', error);
             }
+            if (value > Date.now()) {
+                localLibRequest('POST', '/api/v1/search-cooldown', { until: value });
+            }
         }
         const message = normalizeText(document.body ? document.body.textContent : '');
         const limited = message.match(/搜索过于频繁[\s\S]{0,160}?限制搜索间隔\s*(\d+)\s*秒/);
@@ -2599,6 +2602,11 @@
                     });
                     return;
                 }
+                const localCfgBtn = event.target.closest('[data-thread-local-config]');
+                if (localCfgBtn) {
+                    promptLocalLibConfig();
+                    return;
+                }
                 const pushButton = event.target.closest('[data-push-xunlei]');
                 if (pushButton) {
                     if (pushButton.disabled || pushButton.classList.contains('is-done')) return;
@@ -2820,9 +2828,12 @@
                 if (title.code) metaParts.push('点击番号可一键复制');
                 const localLibConfig = readLocalLibConfig();
                 const hasLocalLib = !!(localLibConfig.enabled && localLibConfig.url);
+                const navLocalBtn = hasLocalLib
+                    ? ''
+                    : '<button type="button" class="sth-btn" data-thread-local-config="1" title="配置本地媒体库后可查看入库状态与一键推送迅雷">连接本地库</button>';
                 currentThreadContext = { code: title.code || '', originalTitle: title.originalTitle || rawTitle, refreshLocal: null };
                 shell.innerHTML = [
-                    '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="' + escapeHtml(getForumListUrl()) + '">返回列表</a></div></div>' +
+                    '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav">' + navLocalBtn + '<a class="sth-btn" href="' + escapeHtml(getForumListUrl()) + '">返回列表</a></div></div>' +
                     (metaParts.length ? '<div class="sth-thread-meta">' + escapeHtml(metaParts.join(' · ')) + '</div>' : '') +
                     '<div id="sth-thread-local" hidden></div>' +
                     '</section>',
