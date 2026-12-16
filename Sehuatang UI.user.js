@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.11.0
+// @version      2.11.1
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -297,19 +297,36 @@
             const sorted = group.slice().sort(compareSearchCandidates);
             const best = sorted[0];
             const bestRel = best && (best.release || classifySearchRelease(best));
-            const hasTier1 = bestRel && bestRel.tier === 1;
-            const hasSubWinner = bestRel && (bestRel.tier === 1 || bestRel.tier === 2);
+            const bestTier = bestRel ? bestRel.tier : 4;
 
             sorted.forEach(function (entry, idx) {
                 const rel = entry.release || classifySearchRelease(entry);
-                if (idx === 0 && hasSubWinner) {
-                    picks.set(entry, {
-                        state: hasTier1 ? 'best' : 'fallback',
-                        badge: hasTier1 ? '★ 推荐首选 · 有码中字' : '兜底中字 · 二次加工',
-                        reason: hasTier1
-                            ? '符合首选标准：官方原生有码中字' + (group.length > 1 ? '（同番号最优/最新）' : '')
-                            : '当前页未见原生有码中字，按规则兜底推荐带中字的二次加工版'
-                    });
+                if (idx === 0) {
+                    if (bestTier === 1) {
+                        picks.set(entry, {
+                            state: 'best',
+                            badge: '★ 推荐首选 · 有码中字',
+                            reason: '符合首选标准：官方原生有码中字' + (group.length > 1 ? '（同番号最优/最新）' : '')
+                        });
+                    } else if (bestTier === 2) {
+                        picks.set(entry, {
+                            state: 'fallback',
+                            badge: '兜底推荐 · 二次加工中字',
+                            reason: '本页未见原生有码中字，按规则兜底推荐带中字的二次加工版'
+                        });
+                    } else if (bestTier === 3) {
+                        picks.set(entry, {
+                            state: 'fallback',
+                            badge: '本页最优 · 无中字',
+                            reason: '本页暂无中文字幕版本，此帖为当前页最新/最优的有码原版'
+                        });
+                    } else {
+                        picks.set(entry, {
+                            state: 'fallback',
+                            badge: '本页仅有 · 无字破解/加工',
+                            reason: '本页暂无中文字幕或原生有码版本，此帖为当前页最新候选'
+                        });
+                    }
                 } else if (rel.tier === 1) {
                     picks.set(entry, {
                         state: 'alt',
@@ -319,8 +336,14 @@
                 } else if (rel.tier === 2) {
                     picks.set(entry, {
                         state: 'dim',
-                        badge: '二次加工中字',
-                        reason: hasTier1 ? '同番号已有原生有码中字，不建议选二次加工版' : '同番号已有更新的兜底版本'
+                        badge: bestTier === 1 ? '二次加工中字' : '旧版二次加工中字',
+                        reason: bestTier === 1 ? '同番号已有原生有码中字，不建议选二次加工版' : '同番号已有更新的兜底版本'
+                    });
+                } else if (rel.tier === 3) {
+                    picks.set(entry, {
+                        state: 'dim',
+                        badge: bestTier === 3 ? '旧版无中字' : '无中字',
+                        reason: bestTier === 3 ? '同番号本页已有更新的无中字版本' : '无中文字幕（非目标版本）'
                     });
                 } else {
                     picks.set(entry, {

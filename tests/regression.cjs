@@ -951,6 +951,15 @@ test('search release classification and recommendation prefers native 有码中�
     const rawOnly = { domIndex: 1, code: 'BGN-054', boardId: '37', boardName: '亚洲有码原创', postDate: '2019-04-19 10:00', originalTitle: 'BGN-054 原盘', tags: [] };
     const picks3 = api.computeSearchRecommendations([rawOnly, procSub]);
     assert.equal(picks3.get(procSub).state, 'fallback');
-    assert.match(picks3.get(procSub).badge, /兜底中字/);
+    assert.match(picks3.get(procSub).badge, /兜底推荐/);
     assert.equal(picks3.get(rawOnly).state, 'dim');
+
+    // Case 4: When only 无中字 posts exist on the page (e.g. ABP-995 page 2), highlight newest as fallback and dim older
+    const rawNew = { domIndex: 0, code: 'ABP-995', boardId: '37', boardName: '亚洲有码原创', postDate: '2020-08-14 12:24', originalTitle: 'ABP-995 本番オーケ', tags: [] };
+    const rawOld = { domIndex: 1, code: 'ABP-995', boardId: '37', boardName: '亚洲有码原创', postDate: '2020-08-06 14:12', originalTitle: 'ABP-995 MGSおまけ', tags: [] };
+    const picks4 = api.computeSearchRecommendations([rawOld, rawNew]);
+    assert.equal(picks4.get(rawNew).state, 'fallback');
+    assert.equal(picks4.get(rawNew).badge, '本页最优 · 无中字');
+    assert.equal(picks4.get(rawOld).state, 'dim');
+    assert.equal(picks4.get(rawOld).badge, '旧版无中字');
 });
