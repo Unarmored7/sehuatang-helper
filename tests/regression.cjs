@@ -611,9 +611,9 @@ test('visited thread tracking, thread ID parsing, view formatting and list prefs
 
 test('official maintainer identity parsing and author classification', () => {
     const accounts = {
-        rulesVersion: 2,
         moderators: ['seseseaaa', '82h8oeddq', '４０４'],
         updatedAt: Date.now(),
+        rulesVersion: 2,
         authors: {
             '560813': { name: '82h8oeddq', staff: true, group: '版主', checkedAt: Date.now() },
             '146216': { name: 'Hero168', staff: true, group: '发帖组', checkedAt: Date.now() },
@@ -652,6 +652,16 @@ test('official maintainer identity parsing and author classification', () => {
     assert.equal(api.isOfficialAuthor({ name: 'Hero168', uid: '146216', color: '#CC0000' }), true, 'cached 发帖组 author is official despite shared color');
     assert.equal(api.isOfficialAuthor({ name: '未知作者', uid: '777780', color: '#CC0000' }), false, 'ambiguous color alone cannot grant official status');
     assert.equal(api.isOfficialAuthor(null), false);
+
+    const legacy = fixture('https://sehuatang.org/', {
+        'sth-official-accounts': JSON.stringify({
+            moderators: [],
+            updatedAt: Date.now(),
+            authors: { '888888': { name: 'Legacy', staff: true, group: '版主', checkedAt: Date.now() } }
+        })
+    });
+    assert.equal(legacy.exports.isOfficialAuthor({ name: 'Legacy', uid: '888888', color: '' }), false, 'cache without rulesVersion is discarded');
+    assert.equal(Object.keys(legacy.exports.parseOfficialAccounts({ moderators: ['x'], updatedAt: Date.now(), authors: { '888888': { staff: true, checkedAt: Date.now() } } }).authors).length, 0);
 
     assert.equal(api.extractForumId('https://sehuatang.org/forum-145-1.html'), '145');
     assert.equal(api.extractForumId('https://sehuatang.org/forum.php?mod=forumdisplay&fid=146&page=2'), '146');
