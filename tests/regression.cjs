@@ -447,3 +447,80 @@ test('bracket labels become deduplicated tags and uncensored rows remain visible
     vm.runInContext(source.slice(rowStart, source.indexOf('    function inferFilter', rowStart)), context);
     assert.equal(context.shouldHideSourceRow({id:'normalthread_123',querySelector: () => null}), false);
 });
+
+test('tag filters support include, exclude, priority, persistence and bar rendering', () => {
+    const start = source.indexOf('    const TAG_BAR_COLLAPSE_LIMIT');
+    const end = source.indexOf('    // Move the original nodes', start);
+    const saved = {};
+    const context = vm.createContext({
+        TAG_FILTER_KEY: 'sth-tag-filters',
+        GM_getValue: (key, fallback) => key in saved ? saved[key] : fallback,
+        GM_setValue: (key, value) => { saved[key] = value; },
+        window: {},
+        normalizeText: value => (value || '').replace(/\s+/g, ' ').trim(),
+        escapeHtml: value => String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+        debugLog() {}
+    });
+    vm.runInContext(source.slice(start, end), context);
+
+    let filters = context.readTagFilters();
+    assert.deepEqual(Array.from(filters.include), []);
+    assert.deepEqual(Array.from(filters.exclude), []);
+    assert.equal(filters.mode, 'any');
+
+    filters = context.saveTagFilters(context.toggleTagFilterState(filters, 'LTX模型破解', 'exclude'));
+    assert.equal(context.matchesTagFilters(['官方', 'LTX模型破解'], filters), false);
+    assert.equal(context.matchesTagFilters(['ltx模型破解'], filters), false);
+    assert.equal(context.matchesTagFilters(['官方', '4K'], filters), true);
+    assert.deepEqual(Array.from(context.readTagFilters().exclude), ['LTX模型破解']);
+
+    filters = context.toggleTagFilterState(filters, '官方', 'include');
+    assert.equal(context.matchesTagFilters(['官方', '4K'], filters), true);
+    assert.equal(context.matchesTagFilters(['4K'], filters), false);
+    assert.equal(context.matchesTagFilters(['官方', 'LTX模型破解'], filters), false, 'exclude overrides include');
+
+    filters = context.toggleTagFilterState(filters, '4K', 'include');
+    assert.equal(context.matchesTagFilters(['4K'], filters), true, 'any mode matches either included tag');
+    filters = context.toggleTagFilterState(filters, '', 'mode');
+    assert.equal(filters.mode, 'all');
+    assert.equal(context.matchesTagFilters(['4K'], filters), false, 'all mode requires every included tag');
+    assert.equal(context.matchesTagFilters(['官方', '4K'], filters), true);
+
+    filters = context.toggleTagFilterState(filters, '官方', 'exclude');
+    assert.deepEqual(Array.from(filters.include), ['4K']);
+    assert.deepEqual(Array.from(filters.exclude), ['LTX模型破解', '官方']);
+
+    const summary = context.collectTagSummary([['4K', '4K'], ['无码破解']], filters);
+    assert.equal(summary.find(entry => entry.label === '4K').count, 1);
+    assert.equal(summary.find(entry => entry.label === 'LTX模型破解').count, 0, 'persisted excluded tag stays visible with count 0');
+
+    const html = context.renderTagFilterBar([['<script>'], ['LTX模型破解']], filters, { visibleCount: 0, totalCount: 2 });
+    assert.match(html, /&lt;script&gt;/);
+    assert.match(html, /data-tag-action="clear"/);
+
+    const manyTagLists = Array.from({ length: 18 }, (_, i) => ['Tag' + i]);
+    const collapsed = context.renderTagFilterBar(manyTagLists, filters, { expanded: false, visibleCount: 1, totalCount: 18 });
+    assert.match(collapsed, /展开其余/);
+    assert.match(collapsed, /LTX模型破解/);
+
+    filters = context.toggleTagFilterState(filters, '', 'clear');
+    assert.equal(context.hasActiveTagFilters(filters), false);
+});
+
+test('local page search supports -keyword exclusion alongside positive keywords', () => {
+    const start = source.indexOf('    function getSearchHaystack(item)');
+    const end = source.indexOf('    function collectItems()', start);
+    const state = { searchText: '官方 -ltx' };
+    const context = vm.createContext({
+        state,
+        normalizeText: value => (value || '').replace(/\s+/g, ' ').trim()
+    });
+    vm.runInContext(source.slice(start, end), context);
+    const items = [
+        { category: '有码高清', tags: ['官方', 'LTX模型破解'], code: 'ABC-123', actors: [], title: '老片翻新', date: '2026-12-16' },
+        { category: '有码高清', tags: ['官方', '4K'], code: 'DEF-456', actors: [], title: '新片', date: '2026-12-16' },
+        { category: '无码高清', tags: ['4K'], code: 'GHI-789', actors: [], title: '其他', date: '2026-12-16' }
+    ];
+    const filtered = context.filterItemsBySearch(items);
+    assert.deepEqual(filtered.map(item => item.code), ['DEF-456']);
+});
