@@ -613,3 +613,49 @@ test('visited thread tracking, thread ID parsing, view formatting and list prefs
     api.saveListPrefs({ sortMode: 'default', hideVisited: true });
     assert.deepEqual({ ...api.readListPrefs() }, { sortMode: 'default', hideVisited: true });
 });
+
+test('official maintainer identity parsing and author classification', () => {
+    const accounts = {
+        moderators: ['seseseaaa', '82h8oeddq', '４０４'],
+        updatedAt: Date.now(),
+        authors: {
+            '560813': { name: '82h8oeddq', staff: true, group: '版主', checkedAt: Date.now() },
+            '396576': { name: '求社保', staff: false, group: 'Lv8 武林高手', checkedAt: Date.now() },
+            '999901': { name: 'OldStaff', staff: true, group: '版主', checkedAt: Date.now() - 30 * 24 * 60 * 60 * 1000 }
+        }
+    };
+    const f = fixture('https://sehuatang.org/', { 'sth-official-accounts': JSON.stringify(accounts) });
+    const api = f.exports;
+
+    const forumHtml = '<div><span class="y">分区版主: <a href="space-username-seseseaaa.html" class="notabs" c="1">seseseaaa</a>, ' +
+        '<a href="space-username-82h8oeddq.html" class="notabs" c="1">82h8oeddq</a></span>' +
+        '<span class="y">分区版主: <a href="space-username-%E5%B0%8F%E9%AD%9A%E5%B9%B2.html" class="notabs" c="1">小魚干</a>, ' +
+        '<a href="space-username-seseseaaa.html" class="notabs" c="1">seseseaaa</a></span></div>' +
+        '<p>欢迎新会员: <a href="space-username-huffy.html">huffy</a></p>';
+    assert.deepEqual(Array.from(api.parseModeratorsFromForumHtml(forumHtml)), ['seseseaaa', '82h8oeddq', '小魚干']);
+
+    const staffHtml = '<li><em class="xg1">管理组&nbsp;&nbsp;</em><span><a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=3" target="_blank"><font color="#0033FF">版主</font></a></span></li>' +
+        '<li><em class="xg1">用户组&nbsp;&nbsp;</em><span><a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=3" target="_blank"><font color="#0033FF">版主</font></a></span></li>';
+    const privateHtml = '<li><em class="xg1">用户组&nbsp;&nbsp;</em><span><a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=28" target="_blank">Lv8 武林高手</a></span></li>';
+    assert.deepEqual(Array.from(api.parseUserGroupsFromProfileHtml(staffHtml)).map(g => g.gid + ':' + g.label), ['3:版主']);
+    assert.equal(api.isStaffProfileHtml(staffHtml), true);
+    assert.equal(api.isStaffProfileHtml(privateHtml), false);
+    assert.equal(api.isStaffProfileHtml('<a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=2" target="_blank"><font color="#0033FF">超级版主</font></a>'), true);
+    assert.equal(api.isStaffProfileHtml('<a href="home.php?mod=spacecp&amp;ac=usergroup&amp;gid=25" target="_blank"><font color="#CC0000">自提精英</font></a>'), false);
+
+    assert.equal(api.isOfficialAuthor({ name: '82h8oeddq', uid: '560813', color: '' }), true, 'moderator list entry is official');
+    assert.equal(api.isOfficialAuthor({ name: '任意名称', uid: '777777', color: '#0033ff' }), true, 'staff color is official');
+    assert.equal(api.isOfficialAuthor({ name: '普通用户', uid: '777778', color: '#CC0000' }), false, 'private group color is not official');
+    assert.equal(api.isOfficialAuthor({ name: '管理员样式', uid: '777779', color: 'color: #FFCC00;' }), true, 'admin style color is official');
+    assert.equal(api.isOfficialAuthor({ name: 'admin', uid: '1', color: '' }), true, 'admin account is official');
+    assert.equal(api.isOfficialAuthor({ name: '求社保', uid: '396576', color: '' }), false, 'cached private author is hidden');
+    assert.equal(api.isOfficialAuthor({ name: 'OldStaff', uid: '999901', color: '' }), false, 'stale staff cache is ignored');
+    assert.equal(api.isOfficialAuthor({ name: 'hge168', uid: '426844', color: '#CC0000' }), false, 'private elite color is not official');
+    assert.equal(api.isOfficialAuthor(null), false);
+
+    const authorLink = { textContent: ' 82h8oeddq ', getAttribute: name => name === 'href' ? 'space-uid-560813.html' : null };
+    const metaParagraph = { querySelectorAll: sel => sel === 'a[href*="space-uid-"]' ? [authorLink] : [] };
+    const row = { querySelectorAll: sel => sel === 'p' ? [{}, metaParagraph] : [] };
+    const parsed = api.getSearchRowAuthor(row);
+    assert.deepEqual({ ...parsed }, { name: '82h8oeddq', uid: '560813', color: '' });
+});

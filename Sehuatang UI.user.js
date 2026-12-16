@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.0.0
+// @version      2.1.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
 // @downloadURL  https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
-// @description  Rebuild Sehuatang forum, thread, and search pages into a focused dark UI with tag/keyword filtering, read tracking, and lightbox preview
+// @description  Rebuild Sehuatang forum, thread, and search pages into a focused dark UI with tag/keyword filtering, official-author filtering, read tracking, and lightbox preview
 // @author       You
 // @match        https://sehuatang.org/forum-103-*.html
 // @match        https://www.sehuatang.org/forum-103-*.html
@@ -40,6 +40,7 @@
     const VISITED_THREADS_KEY = 'sth-visited-threads';
     const DEBUG_KEY = 'debug-enabled';
     const AGE_GATE_TARGET_KEY = 'sth-age-gate-target';
+    const OFFICIAL_ACCOUNTS_KEY = 'sth-official-accounts';
 
     const THREAD_WAIT_TIMEOUT = 20000;
     const THREAD_POLL_INTERVAL = 250;
@@ -47,6 +48,13 @@
     const AGE_GATE_TARGET_TTL = 30000;
     const TAG_BAR_COLLAPSE_LIMIT = 14;
     const MAX_VISITED_THREADS = 2000;
+    const OFFICIAL_LIST_TTL = 24 * 60 * 60 * 1000;
+    const AUTHOR_ROLE_TTL = 7 * 24 * 60 * 60 * 1000;
+    const AUTHOR_LOOKUP_CONCURRENCY = 4;
+    // Discuz usergroups: 1 = 管理员, 2 = 超级版主, 3 = 版主.
+    const STAFF_GROUP_IDS = ['1', '2', '3'];
+    // Author link colors in forum/search rows: 版主/超级版主 and 管理员.
+    const STAFF_AUTHOR_COLORS = ['#0033ff', '#ffcc00'];
     const AGE_GATE_SELECTOR = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
 
     const DEBUG = typeof GM_getValue === 'function' ? !!GM_getValue(DEBUG_KEY, false) : false;
@@ -239,6 +247,261 @@
         const tag = target.tagName ? String(target.tagName).toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
         return !!target.isContentEditable;
+    }
+
+    // -------------------------------------------------------------------------
+    // Official Maintainer vs Private Author Identity
+    // -------------------------------------------------------------------------
+
+    function normalizeAuthorName(value) {
+        return normalizeText(value).toLowerCase();
+    }
+
+    function normalizeAuthorUid(value) {
+        const match = String(value || '').match(/(\d+)/);
+        return match ? match[1] : '';
+    }
+
+    function extractAuthorColor(style) {
+        const source = String(style || '').trim();
+        if (/^#[0-9a-fA-F]{3,8}$/.test(source)) return source.toLowerCase();
+        const match = source.match(/color\s*:\s*(#[0-9a-fA-F]{3,8})/i);
+        return match ? match[1].toLowerCase() : '';
+    }
+
+    function parseOfficialAccounts(raw) {
+        let value = raw;
+        if (typeof value === 'string') {
+            try { value = JSON.parse(value); } catch (error) { value = null; }
+        }
+        const accounts = { moderators: [], updatedAt: 0, authors: {} };
+        if (!value || typeof value !== 'object') return accounts;
+        if (Array.isArray(value.moderators)) {
+            accounts.moderators = value.moderators.map(normalizeText).filter(Boolean);
+        }
+        accounts.updatedAt = Number(value.updatedAt) || 0;
+        if (value.authors && typeof value.authors === 'object') {
+            Object.keys(value.authors).forEach(function (uid) {
+                const entry = value.authors[uid] || {};
+                accounts.authors[String(uid)] = {
+                    name: normalizeText(entry.name),
+                    staff: entry.staff === true,
+                    group: normalizeText(entry.group),
+                    checkedAt: Number(entry.checkedAt) || 0
+                };
+            });
+        }
+        return accounts;
+    }
+
+    function readOfficialAccounts() {
+        return parseOfficialAccounts(readStoredValue(OFFICIAL_ACCOUNTS_KEY, null));
+    }
+
+    function saveOfficialAccounts(accounts) {
+        writeStoredValue(OFFICIAL_ACCOUNTS_KEY, JSON.stringify(accounts));
+    }
+
+    function getFreshAuthorRole(accounts, uid, now) {
+        const record = uid ? accounts.authors[uid] : null;
+        if (!record) return null;
+        const checkedAt = Number(record.checkedAt) || 0;
+        if (!checkedAt || (now || Date.now()) - checkedAt > AUTHOR_ROLE_TTL) return null;
+        return record;
+    }
+
+    function parseModeratorsFromForumHtml(html) {
+        const names = [];
+        const source = String(html || '');
+        const blockRe = /<span class="y">\s*分区版主:([\s\S]*?)<\/span>/g;
+        let block;
+        while ((block = blockRe.exec(source))) {
+            const anchorRe = /<a\b[^>]*href="[^"]*space-username-([^"]+)\.html"[^>]*>([\s\S]*?)<\/a>/g;
+            let anchor;
+            while ((anchor = anchorRe.exec(block[1]))) {
+                let name = normalizeText(anchor[2].replace(/<[^>]*>/g, ''));
+                if (!name) {
+                    try { name = decodeURIComponent(anchor[1]); } catch (error) { name = anchor[1]; }
+                }
+                if (name && names.indexOf(name) === -1) names.push(name);
+            }
+        }
+        return names;
+    }
+
+    function parseUserGroupsFromProfileHtml(html) {
+        const groups = [];
+        const source = String(html || '');
+        const anchorRe = /<a\b[^>]*href="[^"]*ac=usergroup(?:&amp;|&)gid=(\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>/g;
+        let match;
+        while ((match = anchorRe.exec(source))) {
+            const label = normalizeText(match[2].replace(/<[^>]*>/g, ''));
+            if (!label) continue;
+            if (groups.some(function (group) { return group.gid === match[1] && group.label === label; })) continue;
+            groups.push({ gid: match[1], label: label });
+        }
+        return groups;
+    }
+
+    function isStaffGroupLabel(label) {
+        return /管理员|超级版主|版主/.test(String(label || ''));
+    }
+
+    function isStaffGroup(groups) {
+        return (groups || []).some(function (group) {
+            return STAFF_GROUP_IDS.indexOf(String(group.gid)) !== -1 || isStaffGroupLabel(group.label);
+        });
+    }
+
+    function isStaffProfileHtml(html) {
+        const source = String(html || '');
+        if (isStaffGroup(parseUserGroupsFromProfileHtml(source))) return true;
+        return /<em class="xg1">\s*管理组/.test(source);
+    }
+
+    function isOfficialAuthor(author, accounts) {
+        if (!author) return false;
+        const uid = normalizeAuthorUid(author.uid);
+        const name = normalizeAuthorName(author.name);
+        if (uid === '1' || name === 'admin') return true;
+        const color = extractAuthorColor(author.color || author.style);
+        if (color && STAFF_AUTHOR_COLORS.indexOf(color) !== -1) return true;
+        const data = accounts || readOfficialAccounts();
+        if (name && data.moderators.some(function (moderator) {
+            return normalizeAuthorName(moderator) === name;
+        })) return true;
+        const record = getFreshAuthorRole(data, uid, Date.now());
+        if (record) return record.staff === true;
+        return false;
+    }
+
+    function rememberAuthorRole(uid, name, staff, group) {
+        const id = normalizeAuthorUid(uid);
+        if (!id) return;
+        const accounts = readOfficialAccounts();
+        accounts.authors[id] = {
+            name: normalizeText(name),
+            staff: staff === true,
+            group: normalizeText(group),
+            checkedAt: Date.now()
+        };
+        saveOfficialAccounts(accounts);
+    }
+
+    let moderatorListRequest = null;
+    const authorRoleRequests = {};
+
+    function ensureOfficialAccountsFresh() {
+        const accounts = readOfficialAccounts();
+        if (accounts.updatedAt && Date.now() - accounts.updatedAt < OFFICIAL_LIST_TTL) {
+            return Promise.resolve({ accounts: accounts, changed: false });
+        }
+        if (typeof fetch !== 'function') return Promise.resolve({ accounts: accounts, changed: false });
+        if (moderatorListRequest) return moderatorListRequest;
+        moderatorListRequest = fetch(getSiteOrigin() + '/forum.php', { credentials: 'include' })
+            .then(function (response) {
+                if (!response || !response.ok) return null;
+                return response.text();
+            })
+            .then(function (html) {
+                const names = parseModeratorsFromForumHtml(html);
+                if (!names.length) return { accounts: accounts, changed: false };
+                const latest = readOfficialAccounts();
+                latest.moderators = names;
+                latest.updatedAt = Date.now();
+                saveOfficialAccounts(latest);
+                debugLog('official moderator list refreshed', { count: names.length });
+                return { accounts: latest, changed: true };
+            })
+            .catch(function (error) {
+                debugLog('moderator list refresh failed', error);
+                return { accounts: accounts, changed: false };
+            })
+            .then(function (result) {
+                moderatorListRequest = null;
+                return result;
+            });
+        return moderatorListRequest;
+    }
+
+    function fetchAuthorRole(uid) {
+        const id = normalizeAuthorUid(uid);
+        if (!id) return Promise.resolve(null);
+        if (id === '1') return Promise.resolve({ uid: id, staff: true, group: '管理员' });
+        if (authorRoleRequests[id]) return authorRoleRequests[id];
+        if (typeof fetch !== 'function') return Promise.resolve(null);
+        const request = fetch(getSiteOrigin() + '/space-uid-' + encodeURIComponent(id) + '.html', { credentials: 'include' })
+            .then(function (response) {
+                if (!response || !response.ok) return null;
+                return response.text();
+            })
+            .then(function (html) {
+                if (!html) return null;
+                const groups = parseUserGroupsFromProfileHtml(html);
+                const staff = isStaffProfileHtml(html);
+                const staffGroup = groups.find(function (group) {
+                    return STAFF_GROUP_IDS.indexOf(String(group.gid)) !== -1 || isStaffGroupLabel(group.label);
+                });
+                return {
+                    uid: id,
+                    staff: staff,
+                    group: staffGroup ? staffGroup.label : (groups[0] ? groups[0].label : '')
+                };
+            })
+            .catch(function (error) {
+                debugLog('author profile lookup failed', { uid: id, error: error });
+                return null;
+            })
+            .then(function (result) {
+                delete authorRoleRequests[id];
+                return result;
+            });
+        authorRoleRequests[id] = request;
+        return request;
+    }
+
+    function resolveAuthorRoles(authors, onResolved) {
+        const queue = [];
+        const queued = {};
+        const accounts = readOfficialAccounts();
+        (authors || []).forEach(function (author) {
+            const uid = normalizeAuthorUid(author && author.uid);
+            if (!uid || queued[uid]) return;
+            if (isOfficialAuthor(author, accounts)) return;
+            if (getFreshAuthorRole(accounts, uid, Date.now())) return;
+            queued[uid] = true;
+            queue.push(author);
+        });
+        let active = 0;
+        function pump() {
+            while (active < AUTHOR_LOOKUP_CONCURRENCY && queue.length) {
+                const author = queue.shift();
+                active += 1;
+                fetchAuthorRole(author.uid).then(function (result) {
+                    active -= 1;
+                    if (result) {
+                        rememberAuthorRole(author.uid, author.name, result.staff, result.group);
+                        if (typeof onResolved === 'function') onResolved(author, result);
+                    }
+                    pump();
+                });
+            }
+        }
+        pump();
+    }
+
+    function getSearchRowAuthor(row) {
+        if (!row || !row.querySelectorAll) return null;
+        const paragraphs = row.querySelectorAll('p');
+        const meta = paragraphs && paragraphs.length ? paragraphs[paragraphs.length - 1] : row;
+        const links = meta && meta.querySelectorAll ? meta.querySelectorAll('a[href*="space-uid-"]') : [];
+        const link = links && links.length ? links[links.length - 1] : null;
+        if (!link) return null;
+        return {
+            name: normalizeText(link.textContent),
+            uid: normalizeAuthorUid(link.getAttribute ? link.getAttribute('href') : ''),
+            color: ''
+        };
     }
 
     // -------------------------------------------------------------------------
@@ -1066,6 +1329,7 @@
             const originalHtml = link.innerHTML;
             const originalTooltip = link.getAttribute('title');
             const threadId = extractThreadId(link.href);
+            const author = getSearchRowAuthor(row);
             function onRowClick() {
                 if (!threadId) return;
                 visitedSet = markThreadsVisited(threadId);
@@ -1089,6 +1353,7 @@
             return {
                 row: row,
                 threadId: threadId,
+                author: author,
                 tags: title.tags || [],
                 originalTitle: originalTitle
             };
@@ -1149,7 +1414,7 @@
         tagbar.id = 'sth-results-tagbar';
         const empty = document.createElement('div');
         empty.id = 'sth-results-empty';
-        empty.textContent = '本页没有符合条件的结果。可显示全部版块、调整标签筛选，或继续查看下一页。';
+        empty.textContent = '本页没有符合条件的官方发布。可显示全部版块、调整标签筛选，或继续查看下一页。';
         const anchor = rows.length ? rows[0].parentNode : content.querySelector('h2');
         if (!anchor) return;
         anchor.parentNode.insertBefore(toolbar, anchor);
@@ -1160,13 +1425,16 @@
         let tagFilters = readTagFilters();
         function updateResults() {
             let count = 0;
+            let privateCount = 0;
             const scopedTagLists = [];
             rowData.forEach(function (entry, index) {
                 if (entry.threadId && visitedSet.has(entry.threadId)) entry.row.setAttribute('data-sth-visited', '1');
                 else entry.row.removeAttribute('data-sth-visited');
+                const official = isOfficialAuthor(entry.author);
+                if (!official) privateCount += 1;
                 const forumMatched = showAll || matches[index];
-                if (forumMatched) scopedTagLists.push(entry.tags);
-                const visible = forumMatched && matchesTagFilters(entry.tags, tagFilters, entry.originalTitle);
+                if (official && forumMatched) scopedTagLists.push(entry.tags);
+                const visible = official && forumMatched && matchesTagFilters(entry.tags, tagFilters, entry.originalTitle);
                 if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
                 else entry.row.setAttribute('data-sth-filtered', '1');
             });
@@ -1178,7 +1446,8 @@
             });
             tagbar.innerHTML = tagbarHtml;
             tagbar.hidden = !tagbarHtml;
-            summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条 · ' +
+            summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
+                (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + ' · ' +
                 (showAll ? '全部版块' : '高清中文字幕（含无码高清） / 亚洲有码原创') +
                 (hasActiveTagFilters(tagFilters) ? ' · 已启用标签筛选' : '');
             toggle.textContent = showAll ? '仅显示筛选版块' : '显示全部版块';
@@ -1223,6 +1492,12 @@
             updateResults();
         });
         updateResults();
+        ensureOfficialAccountsFresh().then(function (result) {
+            if (result && result.changed) updateResults();
+            resolveAuthorRoles(rowData.map(function (entry) { return entry.author; }), function () {
+                updateResults();
+            });
+        });
         const originalLabel = input.getAttribute('aria-label');
         cleanupTasks.push(function () {
             if (originalLabel === null) input.removeAttribute('aria-label');
@@ -2244,6 +2519,16 @@
             return Number.isFinite(value) ? value : 0;
         }
 
+        function getThreadAuthor(tbody) {
+            const authorLink = tbody.querySelector('td.by cite a');
+            if (!authorLink) return null;
+            return {
+                name: normalizeText(authorLink.textContent),
+                uid: normalizeAuthorUid(authorLink.getAttribute('href')),
+                color: extractAuthorColor(authorLink.getAttribute('style'))
+            };
+        }
+
         function isHotThread(tbody) {
             return !!tbody.querySelector('img[alt="heatlevel"], img[title^="热度:"]');
         }
@@ -2254,6 +2539,7 @@
             const originalTitle = normalizeText(titleLink.textContent);
             const typeText = getThreadTypeText(tbody);
             const hot = isHotThread(tbody);
+            const author = getThreadAuthor(tbody);
             const formatted = formatThreadTitle(originalTitle);
             return {
                 href: titleLink.href,
@@ -2262,6 +2548,8 @@
                 filter: inferFilter(typeText),
                 category: typeText,
                 hot: hot,
+                author: author,
+                official: isOfficialAuthor(author),
                 date: getThreadDateText(tbody),
                 views: getThreadViewCount(tbody),
                 code: formatted.code || '',
@@ -2461,20 +2749,25 @@
                 }
 
                 const items = applyDateAccents(rawItems);
-                const tagFilteredItems = items.filter(function (item) {
+                const officialItems = items.filter(function (item) { return item.official === true; });
+                const privateCount = items.length - officialItems.length;
+                const tagFilteredItems = officialItems.filter(function (item) {
                     if (state.listPrefs.hideVisited && item.threadId && state.visitedSet.has(item.threadId)) return false;
                     return matchesTagFilters(item.tags, state.tagFilters, item.originalTitle);
                 });
                 const visibleItems = filterItemsBySearchText(tagFilteredItems, state.searchText);
                 const groups = groupItemsByDate(visibleItems);
-                const tagBarHtml = renderTagFilterBar(items.map(function (item) { return item.tags; }), state.tagFilters, {
+                const tagBarHtml = renderTagFilterBar(officialItems.map(function (item) { return item.tags; }), state.tagFilters, {
                     expanded: state.tagsExpanded,
                     visibleCount: visibleItems.length,
-                    totalCount: items.length,
+                    totalCount: officialItems.length,
                     alwaysShowKeywordInput: true
                 });
                 const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited;
-                const emptyHtml = '<div class="sth-empty">当前筛选下没有匹配的帖子' +
+                const emptyMessage = officialItems.length
+                    ? '当前筛选下没有匹配的帖子' + (privateCount ? '（另有 ' + privateCount + ' 条私人发布已屏蔽）' : '')
+                    : (privateCount ? '本页帖子均来自私人用户，已全部屏蔽（' + privateCount + ' 条）' : '当前筛选下没有匹配的帖子');
+                const emptyHtml = '<div class="sth-empty">' + emptyMessage +
                     (hasLocalFilter ? '<div class="sth-empty-actions"><button type="button" class="sth-tag-action sth-tag-clear" data-clear-all-filters="1">清空全部筛选</button></div>' : '') +
                     '</div>';
                 state.renderedItems = visibleItems.slice();
@@ -2505,7 +2798,8 @@
                     visibleItems.length ? groups.map(renderDayGroup).join('') : emptyHtml,
                     '</section>',
                     '<div class="sth-footerbar">',
-                    '<span class="sth-shortcut-hint">快捷键：← / → 翻页 · / 本页筛选</span>',
+                    '<span class="sth-shortcut-hint">快捷键：← / → 翻页 · / 本页筛选' +
+                    (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + '</span>',
                     renderPagination(),
                     '</div>'
                 ].join('');
@@ -2595,6 +2889,11 @@
                 revealOriginalPage('sth-loading', 'sth-ready', APP_ID);
             }
         }, 12000);
+        if (typeof fetch === 'function') {
+            ensureOfficialAccountsFresh().then(function (result) {
+                if (result && result.changed && !appStopped) renderApp(true);
+            });
+        }
         if (connectTable()) return;
         state.pageObserver = new MutationObserver(function () {
             connectTable();
@@ -2648,6 +2947,15 @@
             formatViewCount: formatViewCount,
             formatThreadTitle: formatThreadTitle,
             renderMetadataTags: renderMetadataTags,
+            normalizeAuthorUid: normalizeAuthorUid,
+            extractAuthorColor: extractAuthorColor,
+            parseOfficialAccounts: parseOfficialAccounts,
+            parseModeratorsFromForumHtml: parseModeratorsFromForumHtml,
+            parseUserGroupsFromProfileHtml: parseUserGroupsFromProfileHtml,
+            isStaffGroup: isStaffGroup,
+            isStaffProfileHtml: isStaffProfileHtml,
+            isOfficialAuthor: isOfficialAuthor,
+            getSearchRowAuthor: getSearchRowAuthor,
             isAgeGatePage: isAgeGatePage,
             saveAgeGateTarget: saveAgeGateTarget,
             consumeAgeGateTarget: consumeAgeGateTarget,
