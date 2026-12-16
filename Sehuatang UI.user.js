@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.2.0
+// @version      2.3.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
 // @downloadURL  https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
-// @description  Rebuild Sehuatang forum, thread, and search pages into a focused dark UI with tag/keyword filtering, official-author filtering, read tracking, and lightbox preview
+// @description  Rebuild Sehuatang forum, thread, and search pages into a focused dark UI with tag/keyword filtering, official-author filtering, optional local library matching, read tracking, and lightbox preview
 // @author       You
 // @match        https://sehuatang.org/forum-103-*.html
 // @match        https://www.sehuatang.org/forum-103-*.html
@@ -29,6 +29,8 @@
 // @grant        GM_setClipboard
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
+// @grant        GM_xmlhttpRequest
+// @connect      *
 // ==/UserScript==
 
 (function () {
@@ -41,6 +43,7 @@
     const DEBUG_KEY = 'debug-enabled';
     const AGE_GATE_TARGET_KEY = 'sth-age-gate-target';
     const OFFICIAL_ACCOUNTS_KEY = 'sth-official-accounts';
+    const LOCAL_LIB_KEY = 'sth-local-lib';
 
     const THREAD_WAIT_TIMEOUT = 20000;
     const THREAD_POLL_INTERVAL = 250;
@@ -115,6 +118,28 @@
             window.location.reload();
         });
         GM_registerMenuCommand('Sehuatang UI: Debug Status = ' + (DEBUG ? 'ON' : 'OFF'), function () {});
+        const currentLocalLib = readLocalLibConfig();
+        GM_registerMenuCommand('Sehuatang UI: 本地库设置（' + (currentLocalLib.enabled && currentLocalLib.url ? currentLocalLib.url : '未启用') + '）', function () {
+            const cfg = readLocalLibConfig();
+            const nextUrl = window.prompt('输入本地媒体库服务地址（例如 http://192.168.1.10:8765，留空停用）：', cfg.url || '');
+            if (nextUrl === null) return;
+            const trimmed = normalizeText(nextUrl).replace(/\/+$/, '');
+            if (!trimmed) {
+                saveLocalLibConfig({ enabled: false, url: '', token: '' });
+                window.location.reload();
+                return;
+            }
+            const nextToken = window.prompt('输入 API Token（未设置请直接点确定留空）：', cfg.token || '');
+            if (nextToken === null) return;
+            saveLocalLibConfig({ enabled: true, url: trimmed, token: normalizeText(nextToken) });
+            window.location.reload();
+        });
+        if (currentLocalLib.enabled && currentLocalLib.url) {
+            GM_registerMenuCommand('Sehuatang UI: 打开本地库管理面板', function () {
+                if (typeof GM_openInTab === 'function') GM_openInTab(currentLocalLib.url, { active: true });
+                else window.open(currentLocalLib.url, '_blank', 'noopener,noreferrer');
+            });
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1269,10 +1294,11 @@
     }
 
     function normalizeListPrefs(raw) {
-        const prefs = { sortMode: 'views', hideVisited: false };
+        const prefs = { sortMode: 'views', hideVisited: false, hideOwned: false };
         if (!raw || typeof raw !== 'object') return prefs;
         prefs.sortMode = raw.sortMode === 'default' ? 'default' : 'views';
         prefs.hideVisited = !!raw.hideVisited;
+        prefs.hideOwned = !!raw.hideOwned;
         return prefs;
     }
 
@@ -1282,7 +1308,7 @@
             if (typeof raw === 'string') raw = JSON.parse(raw);
             return normalizeListPrefs(raw);
         } catch (error) {
-            return { sortMode: 'views', hideVisited: false };
+            return { sortMode: 'views', hideVisited: false, hideOwned: false };
         }
     }
 
@@ -1290,6 +1316,160 @@
         const normalized = normalizeListPrefs(prefs);
         writeStoredValue(LIST_PREFS_KEY, JSON.stringify(normalized));
         return normalized;
+    }
+
+    // -------------------------------------------------------------------------
+    // Optional Local Library Integration (jav-library)
+    // -------------------------------------------------------------------------
+
+    const LOCAL_LIB_STYLES = [
+        '.sth-tag-local { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1.5; vertical-align: middle; }',
+        '.sth-tag-local-owned { background: rgba(56, 189, 152, 0.22); color: #bdfbe7; border: 1px solid rgba(103, 228, 192, 0.48); }',
+        '.sth-tag-local-upgrade { background: rgba(255, 190, 118, 0.24); color: #ffe3bf; border: 1px solid rgba(255, 190, 118, 0.62); }',
+        '.sth-tag-local-missing { background: rgba(143, 161, 191, 0.14); color: #a9bbd8; border: 1px solid rgba(143, 161, 191, 0.3); }',
+        '.sth-tag-local-ignored { background: rgba(100, 116, 139, 0.18); color: #8c9db5; border: 1px solid rgba(100, 116, 139, 0.35); }',
+        '.sth-local-slot { display: inline; }',
+        '.sth-local-link { color: #7cc7ff; text-decoration: none; }',
+        '.sth-local-link:hover { text-decoration: underline; }',
+        '.sth-local-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; border-radius: 16px; border: 1px solid rgba(120, 147, 196, 0.22); background: rgba(255, 255, 255, 0.03); font-size: 13px; color: #dce7fb; }',
+        '.sth-local-banner.is-owned { border-color: rgba(103, 228, 192, 0.45); background: rgba(56, 189, 152, 0.08); }',
+        '.sth-local-banner.is-upgrade { border-color: rgba(255, 190, 118, 0.55); background: rgba(255, 190, 118, 0.09); }',
+        '.sth-local-banner-files { color: #9cacbf; font-size: 12px; margin-top: 4px; word-break: break-all; }'
+    ].join('');
+
+    function normalizeLocalLibConfig(raw) {
+        const cfg = { enabled: false, url: '', token: '' };
+        if (!raw || typeof raw !== 'object') return cfg;
+        const url = normalizeText(raw.url).replace(/\/+$/, '');
+        if (/^https?:\/\/.+/i.test(url)) {
+            cfg.url = url;
+            cfg.enabled = raw.enabled !== false;
+        }
+        cfg.token = normalizeText(raw.token);
+        return cfg;
+    }
+
+    function readLocalLibConfig() {
+        try {
+            let raw = readStoredValue(LOCAL_LIB_KEY, null);
+            if (typeof raw === 'string') raw = JSON.parse(raw);
+            return normalizeLocalLibConfig(raw);
+        } catch (error) {
+            return { enabled: false, url: '', token: '' };
+        }
+    }
+
+    function saveLocalLibConfig(config) {
+        const normalized = normalizeLocalLibConfig(config);
+        writeStoredValue(LOCAL_LIB_KEY, JSON.stringify(normalized));
+        return normalized;
+    }
+
+    function formatLocalBytes(bytes) {
+        const value = Number(bytes) || 0;
+        if (value <= 0) return '';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let num = value;
+        let idx = 0;
+        while (num >= 1024 && idx < units.length - 1) {
+            num /= 1024;
+            idx += 1;
+        }
+        return num.toFixed(idx >= 3 ? 2 : 1) + ' ' + units[idx];
+    }
+
+    function formatLocalLibTooltip(match) {
+        if (!match) return '';
+        const lines = [];
+        if (match.reason) lines.push(match.reason);
+        if (Array.isArray(match.entries) && match.entries.length) {
+            match.entries.forEach(function (entry) {
+                const bits = [entry.editionLabel || '', entry.resolution || '', formatLocalBytes(entry.sizeBytes)].filter(Boolean);
+                lines.push((entry.relPath || entry.fileName || '') + (bits.length ? ' [' + bits.join(' · ') + ']' : ''));
+            });
+        }
+        return lines.join('\n');
+    }
+
+    function renderLocalStatusBadge(match) {
+        if (!match || !match.status || !match.badge) return '';
+        const status = match.status === 'owned' || match.status === 'upgrade' || match.status === 'ignored'
+            ? match.status
+            : 'missing';
+        const tooltip = formatLocalLibTooltip(match);
+        return '<span class="sth-tag-local sth-tag-local-' + status + '"' +
+            (tooltip ? ' title="' + escapeHtml(tooltip) + '"' : '') + '>' +
+            escapeHtml(match.badge) + '</span>';
+    }
+
+    function shouldHideByLocalStatus(match, hideOwned) {
+        if (!hideOwned || !match) return false;
+        return match.status === 'owned' || match.status === 'ignored';
+    }
+
+    function localLibRequest(method, path, body, config) {
+        const cfg = normalizeLocalLibConfig(config || readLocalLibConfig());
+        if (!cfg.enabled || !cfg.url) return Promise.resolve(null);
+        const url = cfg.url + path;
+        const headers = { 'Accept': 'application/json' };
+        if (body !== undefined && body !== null) headers['Content-Type'] = 'application/json';
+        if (cfg.token) headers['X-API-Token'] = cfg.token;
+        const data = body !== undefined && body !== null ? JSON.stringify(body) : undefined;
+
+        if (typeof GM_xmlhttpRequest === 'function') {
+            return new Promise(function (resolve) {
+                try {
+                    GM_xmlhttpRequest({
+                        method: method,
+                        url: url,
+                        headers: headers,
+                        data: data,
+                        timeout: 6000,
+                        onload: function (resp) {
+                            if (resp.status >= 200 && resp.status < 300) {
+                                try { resolve(JSON.parse(resp.responseText || 'null')); }
+                                catch (err) { resolve(null); }
+                            } else {
+                                debugLog('local library HTTP error', { status: resp.status, url: url });
+                                resolve(null);
+                            }
+                        },
+                        onerror: function () { resolve(null); },
+                        ontimeout: function () { resolve(null); }
+                    });
+                } catch (error) {
+                    debugLog('local library GM_xmlhttpRequest error', error);
+                    resolve(null);
+                }
+            });
+        }
+        if (typeof fetch === 'function') {
+            return fetch(url, { method: method, headers: headers, body: data })
+                .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
+                .catch(function () { return null; });
+        }
+        return Promise.resolve(null);
+    }
+
+    function lookupLocalLibrary(items, config) {
+        const valid = (items || []).filter(function (item) { return item && item.code; }).map(function (item) {
+            return {
+                code: item.code,
+                category: item.category || '',
+                tags: Array.isArray(item.tags) ? item.tags : [],
+                title: item.title || ''
+            };
+        });
+        if (!valid.length) return Promise.resolve(null);
+        return localLibRequest('POST', '/api/v1/lookup', { items: valid }, config);
+    }
+
+    function setLocalCodeIgnored(code, ignored, config) {
+        if (!code) return Promise.resolve(null);
+        if (ignored) {
+            return localLibRequest('POST', '/api/v1/ignored', { code: code, reason: '色花堂帖子页标记跳过' }, config);
+        }
+        return localLibRequest('DELETE', '/api/v1/ignored/' + encodeURIComponent(code), null, config);
     }
 
     // -------------------------------------------------------------------------
@@ -1492,6 +1672,10 @@
         let savedTagFilters = readTagFilters();
         let localTagState = { include: [], mode: 'any' };
         let lastTagbarHtml = '';
+        const localLibConfig = readLocalLibConfig();
+        let hideOwned = localLibConfig.enabled && !!readListPrefs().hideOwned;
+        let localMatches = {};
+        let localMeta = null;
         function getEffectiveTagFilters() {
             return buildSearchEffectiveTagFilters(savedTagFilters, localTagState.include, localTagState.mode);
         }
@@ -1534,6 +1718,7 @@
             const title = formatThreadTitle(originalTitle);
             link.title = originalTitle;
             link.innerHTML = (title.code ? '<span class="sth-result-code">' + escapeHtml(title.code) + '</span>' : '') +
+                '<span class="sth-local-slot"></span>' +
                 renderMetadataTags(title.tags, 'sth-result-tag', { interactive: true }) +
                 '<span>' + escapeHtml(title.title) + '</span>';
             return {
@@ -1541,6 +1726,8 @@
                 link: link,
                 threadId: threadId,
                 author: author,
+                code: title.code || '',
+                titleText: title.title || '',
                 tags: title.tags || [],
                 originalTitle: originalTitle
             };
@@ -1579,7 +1766,9 @@
             '.sth-results #scform_submit strong{display:block;line-height:1.2;white-space:nowrap;color:inherit;}',
             '.sth-results #ct h2{padding:12px 0;border:0;background:none;color:#dce7fb;font-size:16px;}',
             '#sth-results-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:18px 0;color:#9cacbf;font-size:14px;}',
+            '.sth-results-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}',
             '#sth-results-toolbar button,.sth-results .pg a,.sth-results .pg strong,.sth-results .pg label{display:inline-block;padding:9px 14px;border:1px solid #35445f;border-radius:18px;background:#182438;color:#edf3ff;font:inherit;cursor:pointer;}',
+            '#sth-results-toolbar button.is-subtle-active{border-color:rgba(124,199,255,.56);background:rgba(124,199,255,.2);color:#e6f4ff;font-weight:700;}',
             '.sth-results #ct li.pbw{list-style:none;padding:20px 24px!important;margin:0 0 14px;border:1px solid #30435a;border-radius:22px;background:linear-gradient(180deg,#121f30,#0b1420);box-shadow:0 16px 40px #0003;}',
             '.sth-results #ct li.pbw[data-sth-filtered]{display:none!important;}.sth-results #ct li.pbw h3{margin:0 0 12px;font-size:18px;line-height:1.7;word-break:break-word;}',
             '.sth-results #ct a{color:#dce7fb;}.sth-results #ct li.pbw h3 font{color:#9bd5ff!important;}.sth-results #ct li.pbw p{color:#9cacbf;line-height:1.8;word-break:break-word;}',
@@ -1587,6 +1776,7 @@
             '#sth-results-tagbar .sth-tagbar{padding-top:0;border-top:0;}',
             '#sth-results-empty{padding:32px 20px;border:1px dashed #35445f;border-radius:22px;color:#9cacbf;text-align:center;}',
             TAG_BAR_STYLES,
+            LOCAL_LIB_STYLES,
             '.sth-results input:focus-visible,.sth-results button:focus-visible{outline:2px solid #7cc7ff;outline-offset:2px;}',
             '@media(max-width:600px){.sth-results #ct{padding:16px 12px!important;}.sth-results .searchform,.sth-results #ct li.pbw{padding:16px!important;}}'
         ].join('');
@@ -1594,10 +1784,17 @@
         toolbar.id = 'sth-results-toolbar';
         const summary = document.createElement('span');
         summary.setAttribute('role', 'status');
+        const toolbarActions = document.createElement('div');
+        toolbarActions.className = 'sth-results-actions';
+        const hideOwnedBtn = document.createElement('button');
+        hideOwnedBtn.type = 'button';
+        hideOwnedBtn.hidden = !(localLibConfig.enabled && localLibConfig.url);
         const toggle = document.createElement('button');
         toggle.type = 'button';
+        toolbarActions.appendChild(hideOwnedBtn);
+        toolbarActions.appendChild(toggle);
         toolbar.appendChild(summary);
-        toolbar.appendChild(toggle);
+        toolbar.appendChild(toolbarActions);
         const tagbar = document.createElement('div');
         tagbar.id = 'sth-results-tagbar';
         const empty = document.createElement('div');
@@ -1612,6 +1809,7 @@
             const includeSet = new Set(effectiveFilters.include.map(normalizeTagKey));
             let count = 0;
             let privateCount = 0;
+            let hiddenOwnedCount = 0;
             let otherForumOfficialCount = 0;
             const scopedItems = [];
             rowData.forEach(function (entry, index) {
@@ -1624,13 +1822,21 @@
                         if (includeSet.has(key)) tagNodes[i].classList.add('is-included');
                         else tagNodes[i].classList.remove('is-included');
                     }
+                    const slot = entry.link.querySelector ? entry.link.querySelector('.sth-local-slot') : null;
+                    if (slot) {
+                        const match = entry.code ? localMatches[entry.code] : null;
+                        slot.innerHTML = renderLocalStatusBadge(match);
+                    }
                 }
                 const official = isOfficialAuthor(entry.author);
                 if (!official) privateCount += 1;
                 const forumMatched = showAll || matches[index];
                 if (official && forumMatched) scopedItems.push(entry);
                 else if (official && !forumMatched) otherForumOfficialCount += 1;
-                const visible = official && forumMatched && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
+                const localMatch = entry.code ? localMatches[entry.code] : null;
+                const hiddenByOwned = localLibConfig.enabled && shouldHideByLocalStatus(localMatch, hideOwned);
+                if (official && forumMatched && hiddenByOwned) hiddenOwnedCount += 1;
+                const visible = official && forumMatched && !hiddenByOwned && matchesTagFilters(entry.tags, effectiveFilters, entry.originalTitle);
                 if (visible) { entry.row.removeAttribute('data-sth-filtered'); count++; }
                 else entry.row.setAttribute('data-sth-filtered', '1');
             });
@@ -1650,10 +1856,19 @@
             }
             tagbar.hidden = !tagbarHtml;
             const hasTagFilter = hasActiveTagFilters(effectiveFilters);
+            const localSummary = localLibConfig.enabled && localLibConfig.url
+                ? (localMeta && localMeta.error
+                    ? ' · 本地库未连接'
+                    : (localMeta ? (' · 本地库 ' + localMeta.totalVideos + ' 部') : ''))
+                : '';
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
-                (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + ' · ' +
+                (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') +
+                (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') + ' · ' +
                 (showAll ? '全部版块' : '高清中文字幕（含无码高清） / 亚洲有码原创') +
-                (hasTagFilter ? ' · 已启用标签筛选' : '');
+                (hasTagFilter ? ' · 已启用标签筛选' : '') + localSummary;
+            hideOwnedBtn.textContent = hideOwned ? '显示已入库' : '隐藏已入库';
+            hideOwnedBtn.className = hideOwned ? 'is-subtle-active' : '';
+            hideOwnedBtn.setAttribute('aria-pressed', String(hideOwned));
             toggle.textContent = showAll ? '仅显示筛选版块' : '显示全部版块';
             toggle.setAttribute('aria-pressed', String(showAll));
             if (count === 0) {
@@ -1661,10 +1876,13 @@
                 const emptyText = officialTotal === 0 && privateCount > 0
                     ? '本页结果均来自私人用户，已全部屏蔽（' + privateCount + ' 条）。可继续查看下一页。'
                     : '本页没有符合条件的官方发布。' +
-                        (!showAll && otherForumOfficialCount > 0 ? '其他版块还有 ' + otherForumOfficialCount + ' 条官方发布。' : '可调整标签筛选或继续查看下一页。');
+                        (!showAll && otherForumOfficialCount > 0 ? '其他版块还有 ' + otherForumOfficialCount + ' 条官方发布。' : '可调整筛选条件或继续查看下一页。');
                 const emptyButtons = [
                     !showAll && otherForumOfficialCount > 0
                         ? '<button type="button" class="sth-tag-action" data-empty-action="show-all">显示全部版块 (' + otherForumOfficialCount + ')</button>'
+                        : '',
+                    hiddenOwnedCount > 0
+                        ? '<button type="button" class="sth-tag-action" data-empty-action="show-owned">显示已入库 (' + hiddenOwnedCount + ')</button>'
                         : '',
                     hasTagFilter
                         ? '<button type="button" class="sth-tag-action sth-tag-clear" data-empty-action="clear-tags">清空标签与屏蔽</button>'
@@ -1709,9 +1927,18 @@
             if (action === 'show-all') {
                 showAll = true;
                 updateResults();
+            } else if (action === 'show-owned') {
+                hideOwned = false;
+                updateResults();
             } else if (action === 'clear-tags') {
                 handleTagAction('', 'clear');
             }
+        });
+        hideOwnedBtn.addEventListener('click', function () {
+            hideOwned = !hideOwned;
+            const prefs = readListPrefs();
+            saveListPrefs({ sortMode: prefs.sortMode, hideVisited: prefs.hideVisited, hideOwned: hideOwned });
+            updateResults();
         });
         toggle.addEventListener('click', function () { showAll = !showAll; updateResults(); });
         watchStoredKey(TAG_FILTER_KEY, function () {
@@ -1723,6 +1950,20 @@
             updateResults();
         });
         updateResults();
+        if (localLibConfig.enabled && localLibConfig.url) {
+            lookupLocalLibrary(rowData.map(function (entry) {
+                return { code: entry.code, tags: entry.tags, title: entry.titleText };
+            }), localLibConfig).then(function (resp) {
+                if (appStopped) return;
+                if (resp && resp.results) {
+                    localMatches = resp.results;
+                    localMeta = { totalVideos: resp.totalVideos || 0, totalCodes: resp.totalCodes || 0 };
+                } else {
+                    localMeta = { error: true };
+                }
+                updateResults();
+            });
+        }
         ensureOfficialAccountsFresh().then(function (result) {
             if (appStopped) return;
             if (result && result.changed) updateResults();
@@ -1970,6 +2211,7 @@
                 '.sth-lb-stage { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; max-width: 92vw; max-height: 80vh; }',
                 '.sth-lb-img { max-width: 100%; max-height: 80vh; border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6); object-fit: contain; }',
                 '.sth-lb-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; color: #dce7fb; font-size: 13px; }',
+                LOCAL_LIB_STYLES,
                 '@media (max-width: 800px) { #' + APP_ID + ' { padding: 18px 12px 30px; } .sth-hero, .sth-panel { padding: 18px 16px; border-radius: 22px; } .sth-topbar { grid-template-columns: 1fr; align-items: start; } .sth-nav { justify-self: start; } .sth-magnet { grid-template-columns: 1fr; } }'
             ].join('');
             document.head.appendChild(style);
@@ -2229,12 +2471,51 @@
                 shell.innerHTML = [
                     '<section class="sth-hero"><div class="sth-topbar"><h1 class="sth-brand" title="' + escapeHtml(title.originalTitle) + '">' + renderTitle(title) + '</h1><div class="sth-nav"><a class="sth-btn" href="' + escapeHtml(getForumListUrl()) + '">返回列表</a></div></div>' +
                     (metaParts.length ? '<div class="sth-thread-meta">' + escapeHtml(metaParts.join(' · ')) + '</div>' : '') +
+                    '<div id="sth-thread-local" hidden></div>' +
                     '</section>',
                     infoPanel,
                     '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">下载链接</h3>' + copyAllButton + '</div>' + renderDownloads(downloadLinks) + '</section>',
                     '<section class="sth-panel"><div class="sth-panel-head"><h3 class="sth-section-title">预览图片</h3></div>' + renderGallery(images) + '</section>'
                 ].join('');
                 finishRender();
+                const localLibConfig = readLocalLibConfig();
+                if (localLibConfig.enabled && localLibConfig.url && title.code) {
+                    const localBanner = shell.querySelector('#sth-thread-local');
+                    const refreshThreadLocal = function () {
+                        lookupLocalLibrary([{ code: title.code, tags: title.tags, title: title.title }], localLibConfig).then(function (resp) {
+                            if (appStopped || !localBanner || !resp || !resp.results) return;
+                            const match = resp.results[title.code];
+                            if (!match) return;
+                            const cls = match.status === 'owned' ? ' is-owned' : (match.status === 'upgrade' ? ' is-upgrade' : '');
+                            const filesHtml = Array.isArray(match.entries) && match.entries.length
+                                ? '<div class="sth-local-banner-files">' + match.entries.map(function (entry) {
+                                    const bits = [entry.editionLabel || '', entry.resolution || '', formatLocalBytes(entry.sizeBytes)].filter(Boolean);
+                                    return escapeHtml((entry.relPath || entry.fileName || '') + (bits.length ? '（' + bits.join(' · ') + '）' : ''));
+                                }).join('<br>') + '</div>'
+                                : '';
+                            const ignoreBtn = match.status === 'missing'
+                                ? '<button type="button" class="sth-copy" data-local-ignore="1">标记忽略</button>'
+                                : (match.status === 'ignored'
+                                    ? '<button type="button" class="sth-copy" data-local-ignore="0">取消忽略</button>'
+                                    : '');
+                            localBanner.className = 'sth-local-banner' + cls;
+                            localBanner.innerHTML = '<div><div>' + renderLocalStatusBadge(match) + '<span>' + escapeHtml(match.reason || '') + '</span></div>' + filesHtml + '</div>' +
+                                '<div class="sth-magnet-actions">' + ignoreBtn +
+                                '<a class="sth-copy" href="' + escapeHtml(localLibConfig.url) + '" target="_blank" rel="noreferrer">打开本地库</a></div>';
+                            localBanner.hidden = false;
+                            const btn = localBanner.querySelector('[data-local-ignore]');
+                            if (btn) {
+                                btn.addEventListener('click', function () {
+                                    const nextIgnored = btn.getAttribute('data-local-ignore') === '1';
+                                    setLocalCodeIgnored(title.code, nextIgnored, localLibConfig).then(function () {
+                                        if (!appStopped) refreshThreadLocal();
+                                    });
+                                });
+                            }
+                        });
+                    };
+                    refreshThreadLocal();
+                }
                 return true;
             } catch (error) {
                 debugLog('thread render exception', error);
@@ -2415,6 +2696,10 @@
             tagFilters: readTagFilters(),
             listPrefs: readListPrefs(),
             visitedSet: readVisitedThreads(),
+            localLib: readLocalLibConfig(),
+            localMatches: {},
+            localMeta: null,
+            localLookupSig: '',
             tagsExpanded: false,
             renderedItems: [],
             lastRenderedUrl: '',
@@ -2491,6 +2776,7 @@
                 '.sth-title-text { vertical-align: middle; }',
                 '.sth-empty { padding: 42px 18px; border-radius: 20px; border: 1px dashed rgba(125, 145, 186, 0.22); text-align: center; color: #8ea0bf; background: rgba(10, 14, 23, 0.55); }',
                 TAG_BAR_STYLES,
+                LOCAL_LIB_STYLES,
                 '@media (max-width: 720px) { #' + APP_ID + ' { padding: 18px 12px 30px; } .sth-hero { padding: 18px 16px; border-radius: 22px; } .sth-card { grid-template-columns: 1fr; padding: 16px 14px; border-radius: 18px; } .sth-card-title { font-size: 15px; line-height: 1.7; } .sth-card-meta { flex-direction: row; gap: 10px; justify-self: start; padding-top: 0; text-align: left; } .sth-day-header { align-items: start; } .sth-shortcut-hint { display: none; } }'
             ].join('');
             document.head.appendChild(style);
@@ -2586,8 +2872,8 @@
                 if (clearAll) {
                     state.searchText = '';
                     state.tagFilters = saveTagFilters({ include: [], exclude: [], blockedKeywords: [], mode: 'any' });
-                    if (state.listPrefs.hideVisited) {
-                        state.listPrefs = saveListPrefs({ sortMode: state.listPrefs.sortMode, hideVisited: false });
+                    if (state.listPrefs.hideVisited || state.listPrefs.hideOwned) {
+                        state.listPrefs = saveListPrefs({ sortMode: state.listPrefs.sortMode, hideVisited: false, hideOwned: false });
                     }
                     renderApp(true);
                     return;
@@ -2598,13 +2884,22 @@
                     if (pref === 'sort') {
                         state.listPrefs = saveListPrefs({
                             sortMode: state.listPrefs.sortMode === 'views' ? 'default' : 'views',
-                            hideVisited: state.listPrefs.hideVisited
+                            hideVisited: state.listPrefs.hideVisited,
+                            hideOwned: state.listPrefs.hideOwned
                         });
                         renderApp(true);
                     } else if (pref === 'hide-visited') {
                         state.listPrefs = saveListPrefs({
                             sortMode: state.listPrefs.sortMode,
-                            hideVisited: !state.listPrefs.hideVisited
+                            hideVisited: !state.listPrefs.hideVisited,
+                            hideOwned: state.listPrefs.hideOwned
+                        });
+                        renderApp(true);
+                    } else if (pref === 'hide-owned') {
+                        state.listPrefs = saveListPrefs({
+                            sortMode: state.listPrefs.sortMode,
+                            hideVisited: state.listPrefs.hideVisited,
+                            hideOwned: !state.listPrefs.hideOwned
                         });
                         renderApp(true);
                     }
@@ -2808,6 +3103,7 @@
             if (item.category) pieces.push('<span class="sth-tag sth-tag-category sth-tag-category-' + escapeHtml(item.filter) + '">' + escapeHtml(item.category) + '</span>');
             if (item.hot) pieces.push('<span class="sth-tag sth-tag-hot">HOT</span>');
             if (item.code) pieces.push('<span class="sth-tag sth-tag-code">' + escapeHtml(item.code) + '</span>');
+            if (item.code && state.localMatches[item.code]) pieces.push(renderLocalStatusBadge(state.localMatches[item.code]));
             pieces.push(renderMetadataTags(item.tags, 'sth-tag sth-tag-meta', { interactive: true, includeSet: includeSet }));
             if (isVisited) pieces.push('<span class="sth-tag sth-tag-visited">已读</span>');
             pieces.push('<span class="sth-title-text">' + escapeHtml(item.title) + '</span>');
@@ -2968,8 +3264,28 @@
                 state.tagFilters,
                 state.listPrefs,
                 state.tagsExpanded,
-                visitedFlags
+                visitedFlags,
+                state.localLookupSig,
+                Object.keys(state.localMatches).length
             ]);
+        }
+
+        function ensureLocalLookup(rawSignature, officialItems) {
+            if (!state.localLib.enabled || !state.localLib.url) return;
+            if (rawSignature === state.localLookupSig) return;
+            state.localLookupSig = rawSignature;
+            const queryItems = officialItems.filter(function (item) { return !!item.code; });
+            if (!queryItems.length) return;
+            lookupLocalLibrary(queryItems, state.localLib).then(function (resp) {
+                if (appStopped || state.localLookupSig !== rawSignature) return;
+                if (resp && resp.results) {
+                    state.localMatches = resp.results;
+                    state.localMeta = { totalVideos: resp.totalVideos || 0, totalCodes: resp.totalCodes || 0 };
+                } else {
+                    state.localMeta = { error: true };
+                }
+                renderApp(true);
+            });
         }
 
         function renderApp(force) {
@@ -2995,9 +3311,16 @@
 
                 const items = applyDateAccents(rawItems);
                 const officialItems = items.filter(function (item) { return item.official === true; });
+                ensureLocalLookup(rawSignature, officialItems);
                 const privateCount = items.length - officialItems.length;
+                const localEnabled = state.localLib.enabled && !!state.localLib.url;
+                let hiddenOwnedCount = 0;
                 const tagFilteredItems = officialItems.filter(function (item) {
                     if (state.listPrefs.hideVisited && item.threadId && state.visitedSet.has(item.threadId)) return false;
+                    if (localEnabled && shouldHideByLocalStatus(item.code ? state.localMatches[item.code] : null, state.listPrefs.hideOwned)) {
+                        hiddenOwnedCount += 1;
+                        return false;
+                    }
                     return matchesTagFilters(item.tags, state.tagFilters, item.originalTitle);
                 });
                 const visibleItems = filterItemsBySearchText(tagFilteredItems, state.searchText);
@@ -3010,7 +3333,7 @@
                     keywordItems: officialItems,
                     alwaysShowKeywordInput: true
                 });
-                const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited;
+                const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited || (localEnabled && state.listPrefs.hideOwned);
                 const emptyMessage = officialItems.length
                     ? '当前筛选下没有匹配的帖子' + (privateCount ? '（另有 ' + privateCount + ' 条私人发布已屏蔽）' : '')
                     : (privateCount ? '本页帖子均来自私人用户，已全部屏蔽（' + privateCount + ' 条）' : '当前筛选下没有匹配的帖子');
@@ -3025,6 +3348,16 @@
                 const searchDraft = captureInputDraft(shell, '[data-search]');
                 const kwDraft = captureInputDraft(shell, '[data-block-kw-input]');
                 const sortLabel = state.listPrefs.sortMode === 'views' ? '排序：按热度' : '排序：按原序';
+                const hideOwnedButton = localEnabled
+                    ? '<button type="button" class="sth-filter' + (state.listPrefs.hideOwned ? ' is-subtle-active' : '') + '" data-list-pref="hide-owned" aria-pressed="' + (state.listPrefs.hideOwned ? 'true' : 'false') + '">隐藏已入库</button>'
+                    : '';
+                const localFooterHtml = localEnabled
+                    ? (state.localMeta && state.localMeta.error
+                        ? ' · 本地库未连接'
+                        : ' · <a class="sth-local-link" href="' + escapeHtml(state.localLib.url) + '" target="_blank" rel="noreferrer">本地库' +
+                            (state.localMeta ? ' (' + state.localMeta.totalVideos + ' 部)' : '连接中') + '</a>' +
+                            (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : ''))
+                    : '';
 
                 shell.innerHTML = [
                     '<section class="sth-hero">',
@@ -3038,6 +3371,7 @@
                     renderFilterButton('uncensored', '无码'),
                     '<button type="button" class="sth-filter" data-list-pref="sort" title="切换同日内排序方式">' + sortLabel + '</button>',
                     '<button type="button" class="sth-filter' + (state.listPrefs.hideVisited ? ' is-subtle-active' : '') + '" data-list-pref="hide-visited" aria-pressed="' + (state.listPrefs.hideVisited ? 'true' : 'false') + '">隐藏已读</button>',
+                    hideOwnedButton,
                     '<input class="sth-search" data-search="1" type="search" autocomplete="off" value="' + escapeHtml(state.searchText) + '" aria-label="本页筛选" placeholder="本页筛选：番号、标题、标签（-词排除，按 / 聚焦）">',
                     '</div>',
                     tagBarHtml,
@@ -3047,7 +3381,7 @@
                     '</section>',
                     '<div class="sth-footerbar">',
                     '<span class="sth-shortcut-hint">快捷键：← / → 翻页 · / 本页筛选' +
-                    (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + '</span>',
+                    (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + localFooterHtml + '</span>',
                     renderPagination(),
                     '</div>'
                 ].join('');
@@ -3233,6 +3567,13 @@
             markThreadsVisited: markThreadsVisited,
             readListPrefs: readListPrefs,
             saveListPrefs: saveListPrefs,
+            normalizeLocalLibConfig: normalizeLocalLibConfig,
+            readLocalLibConfig: readLocalLibConfig,
+            saveLocalLibConfig: saveLocalLibConfig,
+            formatLocalBytes: formatLocalBytes,
+            formatLocalLibTooltip: formatLocalLibTooltip,
+            renderLocalStatusBadge: renderLocalStatusBadge,
+            shouldHideByLocalStatus: shouldHideByLocalStatus,
             mountSiteSearch: mountSiteSearch,
             isSearchRestrictedTime: isSearchRestrictedTime,
             installSearchCooldown: installSearchCooldown,

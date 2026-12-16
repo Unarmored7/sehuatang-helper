@@ -616,8 +616,8 @@ test('visited thread tracking, thread ID parsing, view formatting and list prefs
     assert.equal(visited.has('1002'), true);
     assert.equal(visited.size, 2);
 
-    api.saveListPrefs({ sortMode: 'default', hideVisited: true });
-    assert.deepEqual({ ...api.readListPrefs() }, { sortMode: 'default', hideVisited: true });
+    api.saveListPrefs({ sortMode: 'default', hideVisited: true, hideOwned: true });
+    assert.deepEqual({ ...api.readListPrefs() }, { sortMode: 'default', hideVisited: true, hideOwned: true });
 });
 
 test('official maintainer identity parsing and author classification', () => {
@@ -744,4 +744,30 @@ test('batch blocked keywords, hit counts, interactive card tags, draft retention
     assert.equal(newInput.value, 'LTX');
     assert.equal(focused, true);
     assert.deepEqual(range, [1, 3]);
+});
+
+test('local library config normalization, badge rendering, tooltip, and hideOwned predicate', () => {
+    const preferences = {};
+    const f = fixture('https://sehuatang.org/', preferences);
+    const api = f.exports;
+
+    assert.deepEqual({ ...api.readLocalLibConfig() }, { enabled: false, url: '', token: '' });
+    const saved = api.saveLocalLibConfig({ enabled: true, url: 'http://192.168.1.10:8765///', token: ' tok ' });
+    assert.deepEqual({ ...saved }, { enabled: true, url: 'http://192.168.1.10:8765', token: 'tok' });
+    assert.deepEqual({ ...api.normalizeLocalLibConfig({ enabled: true, url: 'ftp://invalid' }) }, { enabled: false, url: '', token: '' });
+
+    const upgradeMatch = {
+        status: 'upgrade',
+        badge: '可升 4K',
+        reason: '本地为 1080P 有码中字，当前帖为 4K',
+        entries: [{ relPath: '凉森玲梦/[ABF-226]/ABF-226-C.mp4', editionLabel: '有码中字', resolution: '1080P', sizeBytes: 5 * 1024 * 1024 * 1024 }]
+    };
+    const badgeHtml = api.renderLocalStatusBadge(upgradeMatch);
+    assert.match(badgeHtml, /sth-tag-local-upgrade/);
+    assert.match(badgeHtml, />可升 4K</);
+    assert.match(badgeHtml, /5\.00 GB/);
+    assert.equal(api.shouldHideByLocalStatus(upgradeMatch, true), false, 'upgrade releases stay visible when hiding owned');
+    assert.equal(api.shouldHideByLocalStatus({ status: 'owned', badge: '已入库' }, true), true);
+    assert.equal(api.shouldHideByLocalStatus({ status: 'ignored', badge: '已忽略' }, true), true);
+    assert.equal(api.shouldHideByLocalStatus({ status: 'missing', badge: '未入库' }, true), false);
 });
