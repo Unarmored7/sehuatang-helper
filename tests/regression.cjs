@@ -453,8 +453,14 @@ test('conservative title parsing preserves names, descriptions and deduplicated 
         assert.equal(result.originalTitle, raw, raw);
     }
     const parsed = f.exports.formatThreadTitle('ABC-123 [自提征用][自译征用][4K]示例【中文字幕】[4K]');
-    assert.deepEqual(Array.from(parsed.tags), ['官方', '4K', '中文字幕']);
+    assert.deepEqual(Array.from(parsed.tags), ['4K', '中文字幕']);
     assert.equal(parsed.title, '示例');
+    for (const marker of ['[自提征用]', '【自提征用】', '[自译征用]', '【自译征用】']) {
+        const stripped = f.exports.formatThreadTitle('ABC-123 ' + marker + ' 示例');
+        assert.deepEqual(Array.from(stripped.tags), [], marker);
+        assert.equal(stripped.title, '示例', marker);
+        assert.equal(stripped.originalTitle, 'ABC-123 ' + marker + ' 示例', marker);
+    }
     assert.match(f.exports.renderMetadataTags(['<script>'], 'tag'), /&lt;script&gt;/);
     assert.equal(f.exports.shouldHideSourceRow({ id: 'normalthread_123', querySelector: () => null }), false);
 });
@@ -471,29 +477,29 @@ test('tag filters support include, exclude, blocked keywords, priority, persiste
     assert.equal(filters.mode, 'any');
 
     filters = api.saveTagFilters(api.toggleTagFilterState(filters, 'LTX模型破解', 'exclude'));
-    assert.equal(api.matchesTagFilters(['官方', 'LTX模型破解'], filters), false);
+    assert.equal(api.matchesTagFilters(['中文字幕', 'LTX模型破解'], filters), false);
     assert.equal(api.matchesTagFilters(['ltx模型破解'], filters), false);
-    assert.equal(api.matchesTagFilters(['官方', '4K'], filters), true);
+    assert.equal(api.matchesTagFilters(['中文字幕', '4K'], filters), true);
     assert.deepEqual(Array.from(api.readTagFilters().exclude), ['LTX模型破解']);
 
     // Blocked keywords match substrings across both tags and raw titles
     filters = api.saveTagFilters(api.toggleTagFilterState(filters, 'LTX', 'add-keyword'));
     assert.equal(api.matchesTagFilters(['LTX2.0翻新'], filters, 'ABC-123 [LTX2.0翻新] 标题'), false);
-    assert.equal(api.matchesTagFilters(['官方'], filters, 'ABC-123 LTX翻新老片'), false);
-    assert.equal(api.matchesTagFilters(['官方'], filters, 'ABC-123 普通新片'), true);
+    assert.equal(api.matchesTagFilters(['中文字幕'], filters, 'ABC-123 LTX翻新老片'), false);
+    assert.equal(api.matchesTagFilters(['中文字幕'], filters, 'ABC-123 普通新片'), true);
     assert.deepEqual(Array.from(api.readTagFilters().blockedKeywords), ['LTX']);
 
-    filters = api.toggleTagFilterState(filters, '官方', 'include');
-    assert.equal(api.matchesTagFilters(['官方', '4K'], filters, '新片'), true);
+    filters = api.toggleTagFilterState(filters, '中文字幕', 'include');
+    assert.equal(api.matchesTagFilters(['中文字幕', '4K'], filters, '新片'), true);
     assert.equal(api.matchesTagFilters(['4K'], filters, '新片'), false);
-    assert.equal(api.matchesTagFilters(['官方', 'LTX模型破解'], filters, '老片'), false, 'exclude overrides include');
+    assert.equal(api.matchesTagFilters(['中文字幕', 'LTX模型破解'], filters, '老片'), false, 'exclude overrides include');
 
     filters = api.toggleTagFilterState(filters, '4K', 'include');
     assert.equal(api.matchesTagFilters(['4K'], filters, '新片'), true, 'any mode matches either included tag');
     filters = api.toggleTagFilterState(filters, '', 'mode');
     assert.equal(filters.mode, 'all');
     assert.equal(api.matchesTagFilters(['4K'], filters, '新片'), false, 'all mode requires every included tag');
-    assert.equal(api.matchesTagFilters(['官方', '4K'], filters, '新片'), true);
+    assert.equal(api.matchesTagFilters(['中文字幕', '4K'], filters, '新片'), true);
 
     filters = api.toggleTagFilterState(filters, 'LTX', 'remove-keyword');
     assert.deepEqual(Array.from(filters.blockedKeywords), []);
@@ -519,11 +525,11 @@ test('tag filters support include, exclude, blocked keywords, priority, persiste
 test('local page search supports -keyword exclusion alongside positive keywords', () => {
     const f = fixture('https://sehuatang.org/');
     const items = [
-        { category: '有码高清', tags: ['官方', 'LTX模型破解'], code: 'ABC-123', title: '老片翻新', date: '2026-12-16' },
-        { category: '有码高清', tags: ['官方', '4K'], code: 'DEF-456', title: '新片', date: '2026-12-16' },
+        { category: '有码高清', tags: ['中文字幕', 'LTX模型破解'], code: 'ABC-123', title: '老片翻新', date: '2026-12-16' },
+        { category: '有码高清', tags: ['中文字幕', '4K'], code: 'DEF-456', title: '新片', date: '2026-12-16' },
         { category: '无码高清', tags: ['4K'], code: 'GHI-789', title: '其他', date: '2026-12-16' }
     ];
-    const filtered = f.exports.filterItemsBySearchText(items, '官方 -ltx');
+    const filtered = f.exports.filterItemsBySearchText(items, '中文字幕 -ltx');
     assert.deepEqual(filtered.map(item => item.code), ['DEF-456']);
 });
 
