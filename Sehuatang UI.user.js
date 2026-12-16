@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.8.1
+// @version      2.8.2
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -60,6 +60,8 @@
     const STAFF_AUTHOR_COLORS = ['#0033ff', '#ffcc00'];
     // 自提字幕区 / 自译字幕区 / 字幕分享区 (subtitle files only, not video boards).
     const SUBTITLE_FORUM_IDS = ['121', '145', '146'];
+    // Bump when official-account rules change so cached author roles are discarded.
+    const OFFICIAL_RULES_VERSION = 2;
     const AGE_GATE_SELECTOR = 'a.enter-btn[href="./"], a.enter-btn, .enter-btn';
 
     const DEBUG = typeof GM_getValue === 'function' ? !!GM_getValue(DEBUG_KEY, false) : false;
@@ -199,6 +201,32 @@
     function isSubtitleForumHref(href) {
         const id = extractForumId(href);
         return !!id && SUBTITLE_FORUM_IDS.indexOf(id) !== -1;
+    }
+
+    function isVrText(text) {
+        const raw = normalizeText(text);
+        if (!raw) return false;
+        return /(?:^|[^A-Za-z])(?:8K|4K|2K|3D)?VR(?:$|[^A-Za-z])|【[^】]*VR[^】]*】|\[[^\]]*VR[^\]]*\]/i.test(raw);
+    }
+
+    function isVrCode(code) {
+        const raw = normalizeText(code);
+        if (!raw) return false;
+        return /^(?:[A-Z0-9]*VR(?:SS)?|VR[A-Z]{1,4})-\d/i.test(raw);
+    }
+
+    function isVrPost(item, localMatch) {
+        if (localMatch && localMatch.catalog && localMatch.catalog.workType === 'vr') return true;
+        if (!item || typeof item !== 'object') return false;
+        if (item.vrBoard) return true;
+        if (isVrCode(item.code)) return true;
+        if (isVrText(item.category) || isVrText(item.originalTitle) || isVrText(item.titleText) || isVrText(item.title)) return true;
+        if (Array.isArray(item.tags)) {
+            for (let i = 0; i < item.tags.length; i++) {
+                if (isVrText(item.tags[i])) return true;
+            }
+        }
+        return false;
     }
 
     function formatViewCount(views) {
@@ -355,13 +383,14 @@
         if (typeof value === 'string') {
             try { value = JSON.parse(value); } catch (error) { value = null; }
         }
-        const accounts = { moderators: [], updatedAt: 0, authors: {} };
+        const accounts = { moderators: [], updatedAt: 0, authors: {}, rulesVersion: 0 };
         if (!value || typeof value !== 'object') return accounts;
         if (Array.isArray(value.moderators)) {
             accounts.moderators = value.moderators.map(normalizeText).filter(Boolean);
         }
         accounts.updatedAt = Number(value.updatedAt) || 0;
-        if (value.authors && typeof value.authors === 'object') {
+        accounts.rulesVersion = Number(value.rulesVersion) || 0;
+        if (accounts.rulesVersion === OFFICIAL_RULES_VERSION && value.authors && typeof value.authors === 'object') {
             Object.keys(value.authors).forEach(function (uid) {
                 const entry = value.authors[uid] || {};
                 accounts.authors[String(uid)] = {
@@ -380,7 +409,12 @@
     }
 
     function saveOfficialAccounts(accounts) {
-        writeStoredValue(OFFICIAL_ACCOUNTS_KEY, JSON.stringify(accounts));
+        writeStoredValue(OFFICIAL_ACCOUNTS_KEY, JSON.stringify({
+            rulesVersion: OFFICIAL_RULES_VERSION,
+            updatedAt: Number(accounts.updatedAt) || 0,
+            moderators: Array.isArray(accounts.moderators) ? accounts.moderators : [],
+            authors: accounts.authors && typeof accounts.authors === 'object' ? accounts.authors : {}
+        }));
     }
 
     function getFreshAuthorRole(accounts, uid, now) {
@@ -1901,10 +1935,14 @@
             const author = getSearchRowAuthor(row);
             const paragraphs = row.querySelectorAll('p');
             const meta = paragraphs && paragraphs.length ? paragraphs[paragraphs.length - 1] : row;
-            const subtitleBoard = !!(meta && meta.querySelectorAll) &&
-                Array.from(meta.querySelectorAll('a[href]')).some(function (anchor) {
-                    return isSubtitleForumHref(anchor.href || anchor.getAttribute('href'));
-                });
+            const metaLinks = (meta && meta.querySelectorAll) ? Array.from(meta.querySelectorAll('a[href]')) : [];
+            const subtitleBoard = metaLinks.some(function (anchor) {
+                return isSubtitleForumHref(anchor.href || anchor.getAttribute('href'));
+            });
+            const vrBoard = metaLinks.some(function (anchor) {
+                const fid = extractForumId(anchor.href || anchor.getAttribute('href'));
+                return !!fid && isVrText(anchor.textContent);
+            });
             function onRowClick(event) {
                 const cardTag = event && event.target && event.target.closest ? event.target.closest('[data-card-tag]') : null;
                 if (cardTag) {
@@ -1941,6 +1979,7 @@
                 threadId: threadId,
                 author: author,
                 subtitleBoard: subtitleBoard,
+                vrBoard: vrBoard,
                 code: title.code || '',
                 titleText: title.title || '',
                 tags: title.tags || [],
@@ -2033,6 +2072,7 @@
             let count = 0;
             let privateCount = 0;
             let subtitleCount = 0;
+            let vrCount = 0;
             let hiddenOwnedCount = 0;
             let hiddenNonSoloCount = 0;
             const scopedItems = [];
@@ -2052,12 +2092,14 @@
                         slot.innerHTML = renderLocalStatusBadge(match);
                     }
                 }
+                const localMatch = entry.code ? localMatches[entry.code] : null;
                 const official = isOfficialAuthor(entry.author);
+                const vrPost = isVrPost(entry, localMatch);
                 if (!official) privateCount += 1;
                 else if (entry.subtitleBoard) subtitleCount += 1;
-                const candidate = official && !entry.subtitleBoard;
+                else if (vrPost) vrCount += 1;
+                const candidate = official && !entry.subtitleBoard && !vrPost;
                 if (candidate) scopedItems.push(entry);
-                const localMatch = entry.code ? localMatches[entry.code] : null;
                 const hiddenByOwned = localLibConfig.enabled && shouldHideByLocalStatus(localMatch, hideOwned, false);
                 const hiddenByNonSolo = localLibConfig.enabled && !hiddenByOwned && shouldHideByLocalStatus(localMatch, false, hideNonSolo);
                 if (candidate && hiddenByOwned) hiddenOwnedCount += 1;
@@ -2091,13 +2133,14 @@
             summary.textContent = '本页显示 ' + count + ' / ' + rows.length + ' 条' +
                 (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') +
                 (subtitleCount ? ' · 已屏蔽 ' + subtitleCount + ' 条字幕区帖' : '') +
+                (vrCount ? ' · 已屏蔽 ' + vrCount + ' 条 VR' : '') +
                 (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') +
-                (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : '') +
+                (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集' : '') +
                 (hasTagFilter ? ' · 已启用标签筛选' : '') + localSummary;
             hideOwnedBtn.textContent = hideOwned ? '显示已入库' : '隐藏已入库';
             hideOwnedBtn.className = hideOwned ? 'is-subtle-active' : '';
             hideOwnedBtn.setAttribute('aria-pressed', String(hideOwned));
-            hideNonSoloBtn.textContent = hideNonSolo ? '显示合集/VR' : '隐藏合集/VR';
+            hideNonSoloBtn.textContent = hideNonSolo ? '显示合集' : '隐藏合集';
             hideNonSoloBtn.className = hideNonSolo ? 'is-subtle-active' : '';
             hideNonSoloBtn.setAttribute('aria-pressed', String(hideNonSolo));
             if (!(localLibConfig.enabled && localLibConfig.url)) {
@@ -2114,17 +2157,21 @@
                 localConfigBtn.title = '已连接 ' + localLibConfig.url + ' · 点击打开管理面板，Alt+点击修改配置';
             }
             if (count === 0) {
-                const blockedCount = privateCount + subtitleCount;
+                const blockedCount = privateCount + subtitleCount + vrCount;
+                const blockedReasons = [
+                    privateCount ? ('私人发布 ' + privateCount + ' 条') : '',
+                    subtitleCount ? ('字幕区 ' + subtitleCount + ' 条') : '',
+                    vrCount ? ('VR ' + vrCount + ' 条') : ''
+                ].filter(Boolean).join('、');
                 const emptyText = scopedItems.length === 0 && blockedCount > 0
-                    ? '本页结果均被屏蔽（私人发布 ' + privateCount + ' 条' +
-                        (subtitleCount ? '、字幕区 ' + subtitleCount + ' 条' : '') + '）。可继续查看下一页。'
+                    ? '本页结果均被屏蔽（' + blockedReasons + '）。可继续查看下一页。'
                     : '本页没有符合条件的官方发布。可调整筛选条件或继续查看下一页。';
                 const emptyButtons = [
                     hiddenOwnedCount > 0
                         ? '<button type="button" class="sth-tag-action" data-empty-action="show-owned">显示已入库 (' + hiddenOwnedCount + ')</button>'
                         : '',
                     hiddenNonSoloCount > 0
-                        ? '<button type="button" class="sth-tag-action" data-empty-action="show-non-solo">显示合集/VR (' + hiddenNonSoloCount + ')</button>'
+                        ? '<button type="button" class="sth-tag-action" data-empty-action="show-non-solo">显示合集 (' + hiddenNonSoloCount + ')</button>'
                         : '',
                     hasTagFilter
                         ? '<button type="button" class="sth-tag-action sth-tag-clear" data-empty-action="clear-tags">清空标签与屏蔽</button>'
@@ -3708,9 +3755,18 @@
                 }
 
                 const items = applyDateAccents(rawItems);
-                const officialItems = items.filter(function (item) { return item.official === true; });
-                ensureLocalLookup(rawSignature, officialItems);
-                const privateCount = items.length - officialItems.length;
+                const allOfficialItems = items.filter(function (item) { return item.official === true; });
+                ensureLocalLookup(rawSignature, allOfficialItems);
+                const privateCount = items.length - allOfficialItems.length;
+                let vrCount = 0;
+                const officialItems = allOfficialItems.filter(function (item) {
+                    const match = item.code ? state.localMatches[item.code] : null;
+                    if (isVrPost(item, match)) {
+                        vrCount += 1;
+                        return false;
+                    }
+                    return true;
+                });
                 const localEnabled = state.localLib.enabled && !!state.localLib.url;
                 let hiddenOwnedCount = 0;
                 let hiddenNonSoloCount = 0;
@@ -3738,9 +3794,13 @@
                     alwaysShowKeywordInput: true
                 });
                 const hasLocalFilter = !!normalizeText(state.searchText) || hasActiveTagFilters(state.tagFilters) || state.listPrefs.hideVisited || (localEnabled && (state.listPrefs.hideOwned || state.listPrefs.hideNonSolo));
+                const blockedHintParts = [
+                    privateCount ? (privateCount + ' 条私人发布') : '',
+                    vrCount ? (vrCount + ' 条 VR') : ''
+                ].filter(Boolean);
                 const emptyMessage = officialItems.length
-                    ? '当前筛选下没有匹配的帖子' + (privateCount ? '（另有 ' + privateCount + ' 条私人发布已屏蔽）' : '')
-                    : (privateCount ? '本页帖子均来自私人用户，已全部屏蔽（' + privateCount + ' 条）' : '当前筛选下没有匹配的帖子');
+                    ? '当前筛选下没有匹配的帖子' + (blockedHintParts.length ? '（另有 ' + blockedHintParts.join('、') + '已屏蔽）' : '')
+                    : (blockedHintParts.length ? '本页帖子已全部屏蔽（' + blockedHintParts.join('、') + '）' : '当前筛选下没有匹配的帖子');
                 const emptyHtml = '<div class="sth-empty">' + emptyMessage +
                     (hasLocalFilter ? '<div class="sth-empty-actions"><button type="button" class="sth-tag-action sth-tag-clear" data-clear-all-filters="1">清空全部筛选</button></div>' : '') +
                     '</div>';
@@ -3760,7 +3820,7 @@
                             (state.localMeta ? ('本地库 (' + state.localMeta.totalVideos + ')') : '本地库连接中') + '</button>');
                 const hideOwnedButton = localStatusButton + (localEnabled
                     ? '<button type="button" class="sth-filter' + (state.listPrefs.hideOwned ? ' is-subtle-active' : '') + '" data-list-pref="hide-owned" aria-pressed="' + (state.listPrefs.hideOwned ? 'true' : 'false') + '">隐藏已入库</button>' +
-                      '<button type="button" class="sth-filter' + (state.listPrefs.hideNonSolo ? ' is-subtle-active' : '') + '" data-list-pref="hide-non-solo" aria-pressed="' + (state.listPrefs.hideNonSolo ? 'true' : 'false') + '">隐藏合集/VR</button>'
+                      '<button type="button" class="sth-filter' + (state.listPrefs.hideNonSolo ? ' is-subtle-active' : '') + '" data-list-pref="hide-non-solo" aria-pressed="' + (state.listPrefs.hideNonSolo ? 'true' : 'false') + '">隐藏合集</button>'
                     : '');
                 const localFooterHtml = localEnabled
                     ? (state.localMeta && state.localMeta.error
@@ -3768,7 +3828,7 @@
                         : ' · <a class="sth-local-link" href="' + escapeHtml(state.localLib.url) + '" target="_blank" rel="noreferrer">本地库' +
                             (state.localMeta ? ' (' + state.localMeta.totalVideos + ' 部)' : '连接中') + '</a>' +
                             (hiddenOwnedCount ? ' · 已隐藏 ' + hiddenOwnedCount + ' 条已入库' : '') +
-                            (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集/VR' : ''))
+                            (hiddenNonSoloCount ? ' · 已隐藏 ' + hiddenNonSoloCount + ' 条合集' : ''))
                     : '';
 
                 shell.innerHTML = [
@@ -3793,7 +3853,8 @@
                     '</section>',
                     '<div class="sth-footerbar">',
                     '<span class="sth-shortcut-hint">快捷键：← / → 翻页 · / 本页筛选' +
-                    (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') + localFooterHtml + '</span>',
+                    (privateCount ? ' · 已屏蔽 ' + privateCount + ' 条私人发布' : '') +
+                    (vrCount ? ' · 已屏蔽 ' + vrCount + ' 条 VR' : '') + localFooterHtml + '</span>',
                     renderPagination(),
                     '</div>'
                 ].join('');
@@ -3951,6 +4012,9 @@
             extractThreadId: extractThreadId,
             extractForumId: extractForumId,
             isSubtitleForumHref: isSubtitleForumHref,
+            isVrText: isVrText,
+            isVrCode: isVrCode,
+            isVrPost: isVrPost,
             formatViewCount: formatViewCount,
             formatThreadTitle: formatThreadTitle,
             renderMetadataTags: renderMetadataTags,

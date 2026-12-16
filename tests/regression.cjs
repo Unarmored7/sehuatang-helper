@@ -611,6 +611,7 @@ test('visited thread tracking, thread ID parsing, view formatting and list prefs
 
 test('official maintainer identity parsing and author classification', () => {
     const accounts = {
+        rulesVersion: 2,
         moderators: ['seseseaaa', '82h8oeddq', '４０４'],
         updatedAt: Date.now(),
         authors: {
@@ -872,4 +873,25 @@ test('downloading/unsorted badges and pushMagnetToXunlei request handling', asyn
     assert.equal(failRes.ok, false);
     assert.equal(failRes.status, 502);
     assert.match(failRes.error, /迅雷链接校验未通过/);
+});
+
+test('VR posts are detected by code, title, tag, board, and catalog without false positives', () => {
+    const { exports: api } = fixture('https://sehuatang.org/');
+    assert.equal(api.isVrCode('PRDVR-044'), true);
+    assert.equal(api.isVrCode('PRVRSS-002'), true);
+    assert.equal(api.isVrCode('3DSVR-123'), true);
+    assert.equal(api.isVrCode('VRTM-123'), true);
+    assert.equal(api.isVrCode('BGN-054'), false);
+    assert.equal(api.isVrCode('ABP-859'), false);
+
+    assert.equal(api.isVrText('【VR】密着誘惑'), true);
+    assert.equal(api.isVrText('[8KVR] 测试作品'), true);
+    assert.equal(api.isVrText('高清VR'), true);
+    assert.equal(api.isVrText('EVERYDAY LOVER COVER'), false);
+
+    assert.equal(api.isVrPost({ code: 'PRDVR-044', originalTitle: '测试' }, null), true);
+    assert.equal(api.isVrPost({ code: 'BGN-054', vrBoard: true, originalTitle: '测试' }, null), true);
+    assert.equal(api.isVrPost({ code: 'BGN-054', originalTitle: '【8KVR】测试' }, null), true);
+    assert.equal(api.isVrPost({ code: 'BGN-054', originalTitle: '普通作品' }, { catalog: { workType: 'vr' } }), true);
+    assert.equal(api.isVrPost({ code: 'BGN-054', originalTitle: '新人 プレステージ専属デビュー', tags: ['有码高清'] }, { catalog: { workType: 'solo' } }), false);
 });
