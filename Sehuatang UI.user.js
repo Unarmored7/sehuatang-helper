@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.14.0
+// @version      2.15.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1542,6 +1542,8 @@
         '.sth-local-banner.is-upgrade { border-color: rgba(255, 190, 118, 0.55); background: rgba(255, 190, 118, 0.09); }',
         '.sth-local-banner.is-wanted { border-color: rgba(255, 125, 148, 0.55); background: rgba(235, 87, 114, 0.09); }',
         '.sth-local-banner.is-downloading { border-color: rgba(124, 199, 255, 0.58); background: rgba(56, 189, 248, 0.1); }',
+        '.sth-dl-track { margin-top: 6px; width: 100%; max-width: 380px; height: 5px; border-radius: 999px; background: rgba(120, 147, 196, 0.22); overflow: hidden; }',
+        '.sth-dl-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7cc7ff 0%, #67e4c0 100%); transition: width .25s ease; }',
         '.sth-push-bt { border-color: rgba(103, 228, 192, 0.45); background: linear-gradient(135deg, rgba(124, 199, 255, 0.24), rgba(103, 228, 192, 0.24)); color: #ecfff9; font-weight: 700; }',
         '.sth-push-bt:hover:not(:disabled) { border-color: rgba(103, 228, 192, 0.78); background: linear-gradient(135deg, rgba(124, 199, 255, 0.36), rgba(103, 228, 192, 0.36)); }',
         '.sth-push-bt:disabled { opacity: 0.72; cursor: wait; }',
@@ -1667,10 +1669,22 @@
         return lines.join('\n');
     }
 
+    function isLocalDownloadingMatch(match) {
+        if (!match) return false;
+        if (match.download) return true;
+        return /^(?:下载中|等待节点|解析元数据|搬运中|待刮削|已暂停|qB 已完)/.test(String(match.badge || ''));
+    }
+
+    function renderLocalDownloadProgressBar(dl) {
+        if (!dl || typeof dl !== 'object') return '';
+        const pct = Math.max(0, Math.min(100, (Number(dl.percentDone) || 0) * 100));
+        return '<div class="sth-dl-track"><div class="sth-dl-fill" style="width:' + pct.toFixed(1) + '%"></div></div>';
+    }
+
     function renderLocalStatusBadge(match) {
         if (!match || !match.status || !match.badge) return '';
         const cat = match.catalog || null;
-        const isDownloading = match.badge === '下载中' || match.badge === '待刮削';
+        const isDownloading = isLocalDownloadingMatch(match);
         const isWantedSolo = !isDownloading && match.status === 'missing' && !!cat && cat.workType === 'solo';
         const status = isDownloading
             ? 'downloading'
@@ -3108,6 +3122,14 @@
                 finishRender();
                 if (hasLocalLib && title.code) {
                     const localBanner = shell.querySelector('#sth-thread-local');
+                    let dlPollTimer = 0;
+                    const stopDlPoll = function () {
+                        if (dlPollTimer) {
+                            window.clearInterval(dlPollTimer);
+                            dlPollTimer = 0;
+                        }
+                    };
+                    cleanupTasks.push(stopDlPoll);
                     const refreshThreadLocal = function () {
                         lookupLocalLibrary([{ code: title.code, tags: title.tags, title: title.title }], localLibConfig).then(function (resp) {
                             if (appStopped || !localBanner || !resp || !resp.results) return;
@@ -3116,11 +3138,21 @@
                             }
                             const match = resp.results[title.code];
                             if (!match) return;
-                            const isDownloading = match.badge === '下载中' || match.badge === '待刮削';
+                            const isDownloading = isLocalDownloadingMatch(match);
                             const isWanted = !isDownloading && match.status === 'missing' && match.catalog && match.catalog.workType === 'solo';
                             const cls = isDownloading
                                 ? ' is-downloading'
                                 : (match.status === 'owned' ? ' is-owned' : (match.status === 'upgrade' ? ' is-upgrade' : (isWanted ? ' is-wanted' : '')));
+                            const dlBarHtml = match.download ? renderLocalDownloadProgressBar(match.download) : '';
+                            if (match.download && !match.download.isFinished) {
+                                if (!dlPollTimer) {
+                                    dlPollTimer = enhancementInterval(function () {
+                                        if (!document.hidden && !appStopped) refreshThreadLocal();
+                                    }, 8000);
+                                }
+                            } else {
+                                stopDlPoll();
+                            }
                             const catalogMetaLine = match.catalog ? formatCatalogMetaLine(match.catalog) : '';
                             const catalogHtml = catalogMetaLine
                                 ? '<div class="sth-local-banner-cat">官方目录：' + escapeHtml(catalogMetaLine) + '</div>'
@@ -3140,7 +3172,7 @@
                                 ? '<a class="sth-copy" href="' + escapeHtml(match.catalog.url) + '" target="_blank" rel="noreferrer">官网详情</a>'
                                 : '';
                             localBanner.className = 'sth-local-banner' + cls;
-                            localBanner.innerHTML = '<div><div>' + renderLocalStatusBadge(match) + '<span>' + escapeHtml(match.reason || '') + '</span></div>' + catalogHtml + filesHtml + '</div>' +
+                            localBanner.innerHTML = '<div><div>' + renderLocalStatusBadge(match) + '<span>' + escapeHtml(match.reason || '') + '</span></div>' + dlBarHtml + catalogHtml + filesHtml + '</div>' +
                                 '<div class="sth-magnet-actions">' + ignoreBtn + officialLink +
                                 '<a class="sth-copy" href="' + escapeHtml(localLibConfig.url) + '" target="_blank" rel="noreferrer">打开本地库</a></div>';
                             localBanner.hidden = false;
@@ -4286,6 +4318,7 @@
             formatCatalogMetaLine: formatCatalogMetaLine,
             formatLocalLibTooltip: formatLocalLibTooltip,
             renderLocalStatusBadge: renderLocalStatusBadge,
+            renderLocalDownloadProgressBar: renderLocalDownloadProgressBar,
             renderMatchedCatalogPanel: renderMatchedCatalogPanel,
             shouldHideByLocalStatus: shouldHideByLocalStatus,
             localLibRequestDetailed: localLibRequestDetailed,

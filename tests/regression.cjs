@@ -877,9 +877,20 @@ test('downloading/unsorted badges and pushMagnetToBT request handling', async ()
         }
     });
 
-    const dlBadge = api.renderLocalStatusBadge({ status: 'missing', badge: '下载中', reason: 'jav-qb 下载中' });
+    const dlBadge = api.renderLocalStatusBadge({
+        status: 'missing',
+        badge: '下载中 42%',
+        reason: 'jav-qb 下载中 42.0% · ↓ 4.2 MB/s',
+        download: { percentDone: 0.42, statusLabel: '下载中', rateDownload: 4404019 }
+    });
     assert.match(dlBadge, /sth-tag-local-downloading/);
-    assert.match(dlBadge, /下载中/);
+    assert.match(dlBadge, /下载中 42%/);
+
+    const stalledBadge = api.renderLocalStatusBadge({ status: 'missing', badge: '等待节点 0.3%', reason: 'jav-qb 等待节点' });
+    assert.match(stalledBadge, /sth-tag-local-downloading/);
+
+    const dlBar = api.renderLocalDownloadProgressBar({ percentDone: 0.425 });
+    assert.match(dlBar, /width:42\.5%/);
 
     const unsortedBadge = api.renderLocalStatusBadge({ status: 'missing', badge: '待刮削', reason: '已在 Unsorted 等待整理' });
     assert.match(unsortedBadge, /sth-tag-local-downloading/);
