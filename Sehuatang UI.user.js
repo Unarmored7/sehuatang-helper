@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.5.0
+// @version      2.5.1
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1777,6 +1777,35 @@
         } catch (error) { return false; }
     }
 
+    function handlePendingSearchQuery() {
+        const pendingQuery = extractPendingSearchQuery(location.hash);
+        if (!pendingQuery) return false;
+        const input = document.getElementById('scform_srchtxt') || document.querySelector('input[name="srchtxt"]');
+        if (!input) return false;
+        try {
+            if (window.history && typeof window.history.replaceState === 'function') {
+                window.history.replaceState(null, '', location.pathname + location.search);
+            }
+        } catch (error) {}
+        input.value = pendingQuery;
+        if (input.classList && typeof input.classList.remove === 'function') {
+            input.classList.remove('xg1');
+        }
+        enhancementTimeout(function () {
+            input.value = pendingQuery;
+            const form = input.closest ? input.closest('form') : null;
+            const submitBtn = document.getElementById('scform_submit') ||
+                (form && form.querySelector ? form.querySelector('button[type="submit"], input[type="submit"]') : null);
+            if (submitBtn && !submitBtn.disabled && !submitBtn.hasAttribute('data-sth-cooling')) {
+                submitBtn.click();
+            } else if (typeof input.focus === 'function') {
+                input.focus();
+                if (typeof input.select === 'function') input.select();
+            }
+        }, 80);
+        return true;
+    }
+
     function enhanceSearchResults() {
         const input = document.getElementById('scform_srchtxt');
         const content = document.getElementById('ct');
@@ -2198,24 +2227,6 @@
         input.setAttribute('aria-label', '搜索帖子');
         document.head.appendChild(style);
         document.documentElement.classList.add('sth-results');
-        const pendingQuery = extractPendingSearchQuery(location.hash);
-        if (pendingQuery) {
-            try {
-                if (window.history && typeof window.history.replaceState === 'function') {
-                    window.history.replaceState(null, '', location.pathname + location.search);
-                }
-            } catch (error) {}
-            input.value = pendingQuery;
-            enhancementTimeout(function () {
-                const submitBtn = document.getElementById('scform_submit');
-                if (submitBtn && !submitBtn.disabled && !submitBtn.hasAttribute('data-sth-cooling')) {
-                    submitBtn.click();
-                } else if (typeof input.focus === 'function') {
-                    input.focus();
-                    if (typeof input.select === 'function') input.select();
-                }
-            }, 60);
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -3783,6 +3794,7 @@
         if (location.pathname === '/search.php') {
             const searchUrl = new URL(location.href);
             if ((searchUrl.searchParams.get('mod') || 'forum') === 'forum' && searchUrl.searchParams.get('adv') !== 'yes') {
+                handlePendingSearchQuery();
                 enhanceSearchResults();
             }
             return;
@@ -3849,6 +3861,7 @@
             readLocalLibConfig: readLocalLibConfig,
             saveLocalLibConfig: saveLocalLibConfig,
             extractPendingSearchQuery: extractPendingSearchQuery,
+            handlePendingSearchQuery: handlePendingSearchQuery,
             formatLocalBytes: formatLocalBytes,
             formatCatalogMetaLine: formatCatalogMetaLine,
             formatLocalLibTooltip: formatLocalLibTooltip,

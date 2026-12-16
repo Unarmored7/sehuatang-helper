@@ -67,6 +67,8 @@ function fixture(href, preferences = {}, extra = {}) {
             origin: parsedUrl.origin,
             hostname: parsedUrl.hostname,
             pathname: parsedUrl.pathname,
+            search: parsedUrl.search,
+            hash: parsedUrl.hash,
             reload() { window.reloaded = true; },
             replace(next) { window.replacedHref = next; }
         },
@@ -808,4 +810,21 @@ test('local library config normalization, badge rendering, tooltip, and hideOwne
     assert.equal(api.extractPendingSearchQuery('#sth_q=%E5%87%89%E6%A3%AE%E7%8E%B2%E6%A2%A6'), '凉森玲梦');
     assert.equal(api.extractPendingSearchQuery('#other=1&sth_q=502SEI-009'), '502SEI-009');
     assert.equal(api.extractPendingSearchQuery(''), '');
+});
+
+test('pending #sth_q auto-search runs on empty Discuz search home page without h2 or results', () => {
+    let clicked = 0;
+    const input = { value: '请输入搜索内容', classList: { remove() {} }, focus() {}, select() {} };
+    const submitBtn = {
+        disabled: false,
+        closest: () => null,
+        hasAttribute: () => false,
+        click() { clicked++; }
+    };
+    const f = fixture('https://sehuatang.org/search.php?mod=forum#sth_q=BGN-054', {}, {
+        getElementById: id => id === 'scform_srchtxt' ? input : (id === 'scform_submit' ? submitBtn : null)
+    });
+    assert.equal(input.value, 'BGN-054');
+    f.timers.filter(t => t.delay === 80 && !t.cancelled).forEach(t => t.fn());
+    assert.equal(clicked, 1);
 });
