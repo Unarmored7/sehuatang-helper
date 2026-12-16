@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sehuatang UI
 // @namespace    http://tampermonkey.net/
-// @version      2.11.1
+// @version      2.12.0
 // @homepageURL  https://github.com/Unarmored7/sehuatang-helper
 // @supportURL   https://github.com/Unarmored7/sehuatang-helper/issues
 // @updateURL    https://raw.githubusercontent.com/Unarmored7/sehuatang-helper/main/Sehuatang%20UI.user.js
@@ -1539,7 +1539,12 @@
         '.sth-push-xunlei.is-err { border-color: rgba(255, 125, 148, 0.62); background: rgba(235, 87, 114, 0.22); color: #ffd6dd; }',
         '.sth-push-msg { grid-column: 1 / -1; margin-top: 2px; font-size: 12px; color: #9cefd7; word-break: break-word; }',
         '.sth-push-msg.is-err { color: #ffb3c1; }',
-        '.sth-push-msg[hidden], .sth-push-xunlei[hidden] { display: none !important; }',
+        '.sth-push-msg[hidden], .sth-push-xunlei[hidden], .sth-push-bt[hidden] { display: none !important; }',
+        '.sth-push-bt { border-color: rgba(124, 199, 255, 0.5); background: rgba(56, 148, 248, 0.2); color: #e2f2ff; font-weight: 700; }',
+        '.sth-push-bt:hover:not(:disabled) { border-color: rgba(124, 199, 255, 0.82); background: rgba(56, 148, 248, 0.34); }',
+        '.sth-push-bt:disabled { opacity: 0.72; cursor: wait; }',
+        '.sth-push-bt.is-done { border-color: rgba(103, 228, 192, 0.72); background: rgba(56, 189, 152, 0.26); color: #c8fff0; cursor: default; }',
+        '.sth-push-bt.is-err { border-color: rgba(255, 125, 148, 0.62); background: rgba(235, 87, 114, 0.22); color: #ffd6dd; }',
         '.sth-local-banner-files { color: #9cacbf; font-size: 12px; margin-top: 4px; word-break: break-all; }',
         '.sth-local-banner-cat { color: #c7dcf8; font-size: 12px; margin-top: 5px; }',
         '#sth-thread-local[hidden], #sth-results-catalog[hidden], #sth-results-toolbar button[hidden] { display: none !important; }',
@@ -1815,6 +1820,17 @@
         };
         if (!body.magnet) return Promise.resolve({ ok: false, status: 0, data: null, error: '缺少下载链接' });
         return localLibRequestDetailed('POST', '/api/v1/xunlei/push', body, config, 45000);
+    }
+
+    function pushMagnetToBT(payload, config) {
+        const body = {
+            code: payload && payload.code ? payload.code : '',
+            magnet: payload && payload.magnet ? payload.magnet : '',
+            threadUrl: payload && payload.threadUrl ? payload.threadUrl : '',
+            threadTitle: payload && payload.threadTitle ? payload.threadTitle : ''
+        };
+        if (!body.magnet) return Promise.resolve({ ok: false, status: 0, data: null, error: '缺少磁力链接' });
+        return localLibRequestDetailed('POST', '/api/v1/bt/push', body, config, 20000);
     }
 
     function lookupLocalLibrary(items, config, query) {
@@ -2859,6 +2875,55 @@
                     promptLocalLibConfig();
                     return;
                 }
+                const pushBtButton = event.target.closest('[data-push-bt]');
+                if (pushBtButton) {
+                    if (pushBtButton.disabled || pushBtButton.classList.contains('is-done')) return;
+                    const magnet = pushBtButton.getAttribute('data-push-bt') || '';
+                    if (!magnet) return;
+                    const card = pushBtButton.closest('.sth-magnet');
+                    const msgNode = card ? card.querySelector('.sth-push-msg') : null;
+                    pushBtButton.disabled = true;
+                    pushBtButton.classList.remove('is-err');
+                    pushBtButton.textContent = '推送 qB 中...';
+                    if (msgNode) {
+                        msgNode.hidden = true;
+                        msgNode.classList.remove('is-err');
+                        msgNode.textContent = '';
+                    }
+                    pushMagnetToBT({
+                        code: currentThreadContext.code,
+                        magnet: magnet,
+                        threadUrl: location.href,
+                        threadTitle: currentThreadContext.originalTitle
+                    }).then(function (res) {
+                        if (appStopped) return;
+                        if (res && res.ok) {
+                            const name = res.data && res.data.torrent && res.data.torrent.name ? res.data.torrent.name : (currentThreadContext.code || '任务');
+                            pushBtButton.textContent = '已推 qB ✓';
+                            pushBtButton.classList.add('is-done');
+                            pushBtButton.title = '已推送至 jav-qb：' + name;
+                            if (msgNode) {
+                                msgNode.textContent = '已推送至 jav-qb（IPv4/IPv6 直连 + 自动去广告）：' + name;
+                                msgNode.hidden = false;
+                            }
+                            if (typeof currentThreadContext.refreshLocal === 'function') {
+                                currentThreadContext.refreshLocal();
+                            }
+                        } else {
+                            const errMsg = (res && res.error) ? res.error : '推送失败';
+                            pushBtButton.disabled = false;
+                            pushBtButton.classList.add('is-err');
+                            pushBtButton.textContent = 'qB 失败（重试）';
+                            pushBtButton.title = errMsg;
+                            if (msgNode) {
+                                msgNode.textContent = '推送 jav-qb 失败：' + errMsg;
+                                msgNode.classList.add('is-err');
+                                msgNode.hidden = false;
+                            }
+                        }
+                    });
+                    return;
+                }
                 const pushButton = event.target.closest('[data-push-xunlei]');
                 if (pushButton) {
                     if (pushButton.disabled || pushButton.classList.contains('is-done')) return;
@@ -2994,12 +3059,17 @@
                 const isMagnet = /^magnet:\?/i.test(item);
                 const openAttr = isMagnet ? '' : ' target="_blank" rel="noreferrer"';
                 const canPush = showXunlei && /^(?:magnet:|https?:\/\/|ed2k:\/\/|thunder:\/\/)/i.test(item);
+                const canPushBT = showXunlei && /^magnet:\?/i.test(item);
+                const pushBtBtn = canPushBT
+                    ? '<button type="button" class="sth-copy sth-push-bt" data-push-bt="' + escapeHtml(item) + '" title="推送到 NAS 独立 jav-qb（直连 + IPv6 + 自动去广告，无迅雷屏蔽）">推送 qB</button>'
+                    : '';
                 const pushBtn = canPush
                     ? '<button type="button" class="sth-copy sth-push-xunlei" data-push-xunlei="' + escapeHtml(item) + '" title="通过本地媒体库服务校验并推送到迅雷远程下载">推送迅雷</button>'
                     : '';
                 return '<div class="sth-magnet">' +
                     '<pre class="sth-magnet-code">' + escapeHtml(item) + '</pre>' +
                     '<div class="sth-magnet-actions">' +
+                    pushBtBtn +
                     pushBtn +
                     '<button type="button" class="sth-copy" data-copy="' + escapeHtml(item) + '">复制</button>' +
                     '<a class="sth-copy" href="' + escapeHtml(item) + '"' + openAttr + '>打开</a>' +
@@ -3101,6 +3171,9 @@
                             if (appStopped || !localBanner || !resp || !resp.results) return;
                             if (resp.xunleiEnabled === false) {
                                 shell.querySelectorAll('[data-push-xunlei]').forEach(function (node) { node.hidden = true; });
+                            }
+                            if (resp.btEnabled === false) {
+                                shell.querySelectorAll('[data-push-bt]').forEach(function (node) { node.hidden = true; });
                             }
                             const match = resp.results[title.code];
                             if (!match) return;
@@ -4277,6 +4350,7 @@
             shouldHideByLocalStatus: shouldHideByLocalStatus,
             localLibRequestDetailed: localLibRequestDetailed,
             pushMagnetToXunlei: pushMagnetToXunlei,
+            pushMagnetToBT: pushMagnetToBT,
             mountSiteSearch: mountSiteSearch,
             isSearchRestrictedTime: isSearchRestrictedTime,
             installSearchCooldown: installSearchCooldown,
